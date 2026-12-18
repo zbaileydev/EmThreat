@@ -151,3 +151,45 @@ class AnalysisTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FeedFileTests(unittest.TestCase):
+    FEED = json.dumps([{"phish_id": 1, "url": "http://a.ex/x/y/z.php",
+                        "submission_time": "2026-12-01T10:00:00+00:00"}])
+
+    def import_bytes(self, name, raw):
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, name)
+            with open(path, "wb") as fh:
+                fh.write(raw)
+            store = Store(":memory:")
+            try:
+                return store.import_file(path)
+            finally:
+                store.close()
+
+    def test_compressed_and_windows_encodings(self):
+        import bz2, gzip, io, zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("verified_online.json", self.FEED)
+        cases = {
+            "online-valid.json.bz2": bz2.compress(self.FEED.encode()),
+            "online-valid.json.gz": gzip.compress(self.FEED.encode()),
+            "online-valid.json.zip": buf.getvalue(),
+            "bom.json": b"\xef\xbb\xbf" + self.FEED.encode(),
+            "powershell.json": self.FEED.encode("utf-16"),
+            "compressed-but-named.json": bz2.compress(self.FEED.encode()),
+        }
+        for name, raw in cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(self.import_bytes(name, raw), (1, 1))
+
+    def test_clear_errors(self):
+        with self.assertRaisesRegex(ValueError, "web page"):
+            self.import_bytes("a.json", b"<!DOCTYPE html><html>Rate limited</html>")
+        with self.assertRaisesRegex(ValueError, "empty"):
+            self.import_bytes("a.json", b"  \n")
+        with self.assertRaisesRegex(ValueError, "does not look like JSON"):
+            self.import_bytes("a.json", b"phish_id,url\n1,http://a.ex/x/")

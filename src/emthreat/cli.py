@@ -167,7 +167,7 @@ def import_main(argv):
     except FileNotFoundError:
         print(f"emthreat: error: file not found: {args.file}", file=sys.stderr)
         return 2
-    except ValueError as error:
+    except (ValueError, OSError, EOFError) as error:
         print(f"emthreat: error: could not read {args.file}: {error}", file=sys.stderr)
         return 2
     finally:

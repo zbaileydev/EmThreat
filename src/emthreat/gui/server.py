@@ -9,7 +9,7 @@ from pathlib import Path
 
 from ..analysis import CHART_WEEKS, WINDOW_DAYS, Analysis
 from ..catalog import KINDS, Catalog, CatalogError, add_user_label, data_home, _toml_str
-from ..store import FORMATS, Store, guess_format
+from ..store import FORMATS, Store, decode_bytes, guess_format
 
 try:
     import tomllib
@@ -133,10 +133,10 @@ def create_app(home=None):
         raw = await file.read(MAX_UPLOAD_BYTES + 1)
         if len(raw) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, "file is larger than 200 MB")
-        text = raw.decode("utf-8", errors="replace")
         try:
+            text = decode_bytes(raw)
             read, added = state.store.import_text(text, fmt, source=source.strip() or "phishtank")
-        except ValueError as error:
+        except (ValueError, OSError, EOFError) as error:
             raise HTTPException(400, f"could not read the file as {fmt}: {error}")
         return {"read": read, "added": added, "total": state.store.count()}
 

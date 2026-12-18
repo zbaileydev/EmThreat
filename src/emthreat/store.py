@@ -10,9 +10,12 @@ Rows are keyed by (source, source_id), where source_id is the feed's own id
 (PhishTank's phish_id) or the URL itself, so re-importing a feed only adds
 URLs that are new.
 '''
+import bz2
 import csv
+import gzip
 import io
 import json
+import zipfile
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -53,8 +56,45 @@ def parse_time(value, default):
 
 
 def guess_format(name):
-    suffix = Path(name).suffix.lower().lstrip(".")
+    path = Path(name)
+    suffix = path.suffix.lower().lstrip(".")
+    if suffix in ("gz", "bz2", "zip"):        # e.g. online-valid.json.bz2
+        suffix = Path(path.stem).suffix.lower().lstrip(".")
     return suffix if suffix in FORMATS else "txt"
+
+
+def decode_bytes(raw):
+    '''
+    Turns a downloaded feed into text. Handles the gzip, bz2 and zip files
+    PhishTank serves, and UTF-8 with a BOM or UTF-16 text (what Windows
+    PowerShell writes when output is redirected to a file).
+    '''
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    elif raw[:3] == b"BZh":
+        raw = bz2.decompress(raw)
+    elif raw[:4] == b"PK\x03\x04":
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            names = [n for n in archive.namelist() if not n.endswith("/")]
+            if not names:
+                raise ValueError("the zip file is empty")
+            raw = archive.read(names[0])
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16")
+    text = raw.decode("utf-8-sig", errors="replace")
+    return text
+
+
+def check_text(text, fmt):
+    '''Explains the usual reasons a feed is not what its name says.'''
+    head = text.lstrip()[:200].lower()
+    if not head:
+        raise ValueError("the file is empty")
+    if head.startswith(("<!doctype", "<html", "<?xml")):
+        raise ValueError("the file is a web page, not a feed. The download probably failed "
+                         "or needs a PhishTank app key; open the file to see the message")
+    if fmt == "json" and head[0] not in "[{":
+        raise ValueError(f"the file does not look like JSON; it starts with {text.lstrip()[:40]!r}")
 
 
 def read_records(text, fmt, now=None):
@@ -68,8 +108,12 @@ def read_records(text, fmt, now=None):
     txt:  one URL per line; the import time is used as the submission time.
     '''
     now = now or utcnow()
+    check_text(text, fmt)
     if fmt == "json":
-        data = json.loads(text)
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"invalid JSON: {error}") from None
         if isinstance(data, dict):
             data = data.get("data") or data.get("results") or []
         rows = data
@@ -126,8 +170,8 @@ class Store:
 
     def import_file(self, path, fmt=None, source=None, now=None):
         fmt = fmt or guess_format(path)
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            text = fh.read()
+        with open(path, "rb") as fh:
+            text = decode_bytes(fh.read())
         return self.import_text(text, fmt, source or "phishtank", now)
 
     def count(self):
