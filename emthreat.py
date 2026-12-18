@@ -1,20 +1,11 @@
 #!/usr/bin/env python3
-import requests
-import sys
 import argparse
 
-from lcs import driver
-from chunking import BLOCK_SIZE
-from urlgraph import URLGraph
+from patterns import count_patterns, PREFIX, SEGMENT
 from known_paths import identify_software
 from time import perf_counter as timer
 
-
-import chunking
-import dataset_utility
 import fetch
-
-from multiprocessing.pool import ThreadPool
 
 '''
 EmThreat is a tool to help web admins notice spikes in phishing activity
@@ -28,77 +19,33 @@ that software may have a new exploit targeting it.
 python3 EmThreat.py --help
 '''
 
-THREAD_COUNT = BLOCK_SIZE // 2
+def format_report(patterns, limit=None):
+    """Returns the report lines for a list of patterns.Pattern."""
+    shown = patterns if limit is None else patterns[:limit]
+    width = max([len(p.pattern) for p in shown] + [len("PATTERN")])
+    lines = [f"{'PATTERN':<{width}}  {'KIND':<7}  {'URLS':>6}  {'DOMAINS':>7}"]
+    for p in shown:
+        lines.append(f"{p.pattern:<{width}}  {p.kind:<7}  {p.url_count:>6}  {p.domain_count:>7}")
+    return lines
 
-# Run LCS on blocks.
-def block_lcs(blocks):
-    # Create an array to store the dictionary outputs.
-    results = []
-    threads = THREAD_COUNT
-    pool = ThreadPool(processes=threads)
-    for block in blocks:
-        # driver returns a dictionary of URLs from lcs.py.
-        async_result = pool.apply_async(driver, (block,))
-        result = async_result.get()
-        results.append(result)
-    # Returns [{url:count}, {url2:count2},...]
-    return results
 
 # Prints out results to the command line.
-def print_output(results):
-    # Store the results that we want in a new 2D array.
-    new_results = loop_dict(results) 
-    print(f"{len(new_results)} results found after cleaning output.")
-    for pair in new_results:
-        print(f"URL:{pair[0]} Count: {pair[1]}")
+def print_output(patterns, limit):
+    print(f"{len(patterns)} patterns found.")
+    for line in format_report(patterns, limit):
+        print(line)
 
 # Saves output to a file.
-def save_output(results, file_name):
-    with open(file_name, "w+") as file:
-        new_results = loop_dict(results)
-        for pair in new_results:
-                file.write(f"URL:{pair[0]} Count: {pair[1]}\n")
-        print(f"Wrote {len(new_results)} to {file_name}")
-
-# Loops over a dictionary to get URLs that meet our basic criteria.
-def loop_dict(results):
-    # Grab total of all dictionaries.
-    reslen = sum(len(block) for block in results) 
-    print(f"EmThreat has found {reslen} common substrings.")
-    # Min frequency and length
-    new_results = []
-    freq = 10
-    minlength = 5
-    print(f"Searching for substrings that appear more than {freq} times and are longer than {minlength} characters.")
-    for pair in results:
-        # For each pair in the dictionary.
-        for value, count in pair.items():
-            # If the URL appears enough times and is longer than a few characters.
-            if count > freq and len(value) > minlength:
-                new_results.append([value, count])
-    
-    # Send 2D array to directory_elim
-    directory_only = directory_elim(new_results)
-    # Returns 2D array of paths that only have directories and their counts. 
-    #print(directory_only[:10])
-    return directory_only
-
-def directory_elim(results):
-    # Input is a 2D array
-    # [value, count]
-    new_results = []
-    for pair in results:
-        path = pair[0]
-        # If the path contains a directory level, append it. 
-        is_directory_level = dataset_utility.high_level(path)
-        if is_directory_level:
-            new_results.append(pair)
-    return new_results
+def save_output(patterns, file_name):
+    with open(file_name, "w") as file:
+        for line in format_report(patterns):
+            file.write(line + "\n")
+    print(f"Wrote {len(patterns)} patterns to {file_name}")
 
 if __name__ == "__main__":
     # Using ArgumentParser to handle our arguments.
-    parser = argparse.ArgumentParser(description='EmThreat 1.3 is a tool to help web admins notice spikes in phishing activity for software \
-        that they use by analyzing the URLs on PhishTankand comparing them to URLs used by the admin.')
+    parser = argparse.ArgumentParser(description='EmThreat 1.5 is a tool to help web admins notice spikes in phishing activity for software \
+        that they use by analyzing the URLs on PhishTank and comparing them to URLs used by the admin.')
     group = parser.add_mutually_exclusive_group(required=True)
     parser.add_argument('-f', help="db_file: The file that URLs will be read from.")
     parser.add_argument('-c', help="total_urls: The amount of URLs that will be processed.")
@@ -106,6 +53,13 @@ if __name__ == "__main__":
     group.add_argument('-o', default = "print", choices=["print", "save"], help="Output: Determines if saved to a file or printed to screen.")
     parser.add_argument('-n', default ="report.txt", help="Name: The name that the report file will be saved as.")
     parser.add_argument('-s', default=False, action="store_true", help="Software Paths: Prints the output of software path matches.")
+    parser.add_argument('--min-urls', type=int, default=2, help="Only report patterns seen on at least this many distinct URLs (default 2).")
+    parser.add_argument('--min-domains', type=int, default=2, help="Only report patterns seen on at least this many distinct domains (default 2).")
+    parser.add_argument('--min-depth', type=int, default=1, help="Only report patterns with at least this many directories (default 1).")
+    parser.add_argument('--kind', default=SEGMENT, choices=[SEGMENT, PREFIX, "both"], help="segment: directory runs anywhere in the path (default). prefix: directory paths anchored at the web root.")
+    parser.add_argument('--all-patterns', default=False, action="store_true", help="Keep shorter patterns even when a longer one covers exactly the same URLs.")
+    parser.add_argument('--top', type=int, default=50, help="How many patterns to print (default 50). Saved reports include all of them.")
+    parser.add_argument('--graph', default=False, action="store_true", help="Show a bar chart of the top 10 patterns by domain count.")
     args = parser.parse_args()
 
     # Variables to store main actions we will take.
@@ -121,31 +75,32 @@ if __name__ == "__main__":
     # An array of URLs extracted from supported file types.
     urls = fetch.open_database(db_file, total_urls, db_type)
 
-    # Grabs just the paths from the URLs.
-    words = dataset_utility.path_clean(urls)
+    kinds = (PREFIX, SEGMENT) if args.kind == "both" else (args.kind,)
     start = timer()
-
-    # Turns words into blocks.
-    blocks = chunking.block_gen(words)
-    # Runs LCS on each block.
-    results = block_lcs(blocks)
-
+    patterns = count_patterns(
+        urls,
+        min_urls=args.min_urls,
+        min_domains=args.min_domains,
+        min_depth=args.min_depth,
+        kinds=kinds,
+        collapse=not args.all_patterns,
+    )
     end = timer()
-    diff = end - start
-    print(f'Finished in {diff / 60} minutes\n')
+    print(f"Counted patterns over {len(urls)} URLs in {end - start:.2f} seconds\n")
 
     # Handle what we do after reaching our results.
     if report_output == "print":
-        print_output(results)
+        print_output(patterns, args.top)
     else:
-        save_output(results, report_name)
+        save_output(patterns, report_name)
 
-    # Build a URLGraph object with the top 10 results of loop_dict(results) 
-    cleaned_results = loop_dict(results)
-
+    rows = [p.as_row() for p in patterns]
     if check_softwarepaths:
-        software_count = identify_software(cleaned_results)
+        software_count = identify_software(rows)
         for software in software_count:
-            print(f"There are {software_count[software]} URL paths related to {software}")
-    test_output = URLGraph(cleaned_results, 10)
-    test_output.build_graph()
+            print(f"There are {software_count[software]} URL path patterns related to {software}")
+
+    if args.graph:
+        from urlgraph import URLGraph
+        # Graph by distinct domains, the more trustworthy count.
+        URLGraph([[p.pattern, p.domain_count] for p in patterns], 10).build_graph()

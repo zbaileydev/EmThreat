@@ -5,7 +5,6 @@ This library handles fetching information from online, downloading databses, etc
 It also contains generic functions for interacting with data. 
 '''
 import json
-from bs4 import BeautifulSoup
 import requests
 
 ID = "YOUR PHISHTANK ID"
