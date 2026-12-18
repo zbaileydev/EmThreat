@@ -1,0 +1,58 @@
+id = "joomla"
+name = "Joomla / Mambo"
+kind = "cms"
+platform = "php"
+description = "Joomla and its predecessor Mambo. Third-party components (com_*) were the most common entry point in the UAB study."
+
+[[fingerprint]]
+path = "administrator/components/"
+confidence = "high"
+
+[[fingerprint]]
+path = "components/com_{name}/"
+confidence = "high"
+child = "joomla:com_{name}"
+
+[[fingerprint]]
+path = "administrator/components/com_{name}/"
+confidence = "high"
+child = "joomla:com_{name}"
+
+[[fingerprint]]
+path = "modules/mod_{name}/"
+confidence = "high"
+child = "joomla:mod_{name}"
+
+[[fingerprint]]
+path = "plugins/system/"
+confidence = "low"
+
+[[software]]
+id = "joomla:com_expose"
+name = "Expose (com_expose)"
+kind = "plugin"
+description = "Flash slideshow component. The most common application path in the UAB study's full database."
+  [[software.reference]]
+  title = "Joomla Component Expose <= RC35 remote file upload (milw0rm 4194)"
+  url = "https://www.exploit-db.com/exploits/4194"
+  date = "2007-07"
+
+[[software]]
+id = "joomla:com_virtuemart"
+name = "VirtueMart (com_virtuemart)"
+kind = "ecommerce"
+description = "E-commerce component for Joomla and Mambo. Attacks jumped after the March 2009 disclosure."
+  [[software.reference]]
+  title = "VirtueMart <= 1.1.2 multiple remote vulnerabilities (milw0rm 8327)"
+  url = "https://www.exploit-db.com/exploits/8327"
+  date = "2009-03-31"
+
+[[software]]
+id = "joomla:com_forum"
+name = "Forum component (com_forum)"
+kind = "forum"
+
+[[software]]
+id = "joomla:com_login"
+name = "Login component (com_login)"
+kind = "plugin"

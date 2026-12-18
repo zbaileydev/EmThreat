@@ -1,0 +1,22 @@
+id = "xoops"
+name = "XOOPS"
+kind = "cms"
+platform = "php"
+description = "Dynamic web content management system, seen in the UAB study via a remote PHP code execution bug."
+
+[[fingerprint]]
+path = "xoops_lib/"
+confidence = "high"
+
+[[fingerprint]]
+path = "xoops_data/"
+confidence = "high"
+
+[[fingerprint]]
+path = "class/xoopseditor/"
+confidence = "high"
+
+[[fingerprint]]
+path = "class/"
+confidence = "low"
+note = "Shared by many PHP apps; only counted when a high-confidence XOOPS path is on the same domain."

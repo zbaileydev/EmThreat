@@ -1,0 +1,166 @@
+'''
+store.py
+
+Keeps every imported phishing URL in a local SQLite file, so feeds imported
+on different days build up the history that trends need. A PhishTank feed is
+a snapshot of what is online today; importing it daily keeps the older URLs
+and their submission times.
+
+Rows are keyed by (source, source_id), where source_id is the feed's own id
+(PhishTank's phish_id) or the URL itself, so re-importing a feed only adds
+URLs that are new.
+'''
+import csv
+import io
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCHEMA = '''
+CREATE TABLE IF NOT EXISTS observations (
+    id           INTEGER PRIMARY KEY,
+    source       TEXT NOT NULL,
+    source_id    TEXT NOT NULL,
+    url          TEXT NOT NULL,
+    submitted_at TEXT NOT NULL,
+    target       TEXT NOT NULL DEFAULT '',
+    imported_at  TEXT NOT NULL,
+    UNIQUE (source, source_id)
+);
+CREATE INDEX IF NOT EXISTS observations_submitted ON observations (submitted_at);
+'''
+
+FORMATS = ("json", "csv", "txt")
+
+
+def utcnow():
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def parse_time(value, default):
+    '''Parses an ISO 8601 time (PhishTank's format) to an aware UTC datetime.'''
+    if not value:
+        return default
+    text = str(value).strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return default
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).replace(microsecond=0)
+
+
+def guess_format(name):
+    suffix = Path(name).suffix.lower().lstrip(".")
+    return suffix if suffix in FORMATS else "txt"
+
+
+def read_records(text, fmt, now=None):
+    '''
+    Yields dicts with url, source_id, submitted_at and target from a feed.
+
+    json: PhishTank's list of objects (url, phish_id, submission_time, target).
+    csv:  a header row with at least a "url" column (PhishTank's CSV has
+          phish_id, url, ..., submission_time, ..., target); without a header
+          the second column is the URL, as the CLI assumes.
+    txt:  one URL per line; the import time is used as the submission time.
+    '''
+    now = now or utcnow()
+    if fmt == "json":
+        data = json.loads(text)
+        if isinstance(data, dict):
+            data = data.get("data") or data.get("results") or []
+        rows = data
+    elif fmt == "csv":
+        sample = text.lstrip("\ufeff")
+        first = sample.split("\n", 1)[0].lower()
+        if "url" in [c.strip() for c in first.split(",")]:
+            rows = csv.DictReader(io.StringIO(sample))
+        else:
+            rows = ({"url": r[1]} for r in csv.reader(io.StringIO(sample)) if len(r) > 1)
+    elif fmt == "txt":
+        rows = ({"url": line} for line in text.splitlines())
+    else:
+        raise ValueError(f"unknown format {fmt!r}, expected one of {FORMATS}")
+
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        url = str(row.get("url") or "").strip()
+        if not url:
+            continue
+        yield {
+            "url": url,
+            "source_id": str(row.get("phish_id") or url),
+            "submitted_at": parse_time(row.get("submission_time"), now),
+            "target": str(row.get("target") or "").strip(),
+        }
+
+
+class Store:
+    def __init__(self, path):
+        self.path = str(path)
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(self.path, check_same_thread=False)
+        self.db.executescript(SCHEMA)
+        self.db.commit()
+
+    def close(self):
+        self.db.close()
+
+    def import_text(self, text, fmt, source="phishtank", now=None):
+        '''Imports a feed. Returns (rows read, rows added).'''
+        now = now or utcnow()
+        records = list(read_records(text, fmt, now))
+        before = self.count()
+        self.db.executemany(
+            "INSERT OR IGNORE INTO observations "
+            "(source, source_id, url, submitted_at, target, imported_at) VALUES (?, ?, ?, ?, ?, ?)",
+            [(source, r["source_id"], r["url"], r["submitted_at"].isoformat(), r["target"],
+              now.isoformat()) for r in records])
+        self.db.commit()
+        return len(records), self.count() - before
+
+    def import_file(self, path, fmt=None, source=None, now=None):
+        fmt = fmt or guess_format(path)
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        return self.import_text(text, fmt, source or "phishtank", now)
+
+    def count(self):
+        return self.db.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
+
+    def version(self):
+        '''Changes whenever rows are added; used to cache analysis results.'''
+        return self.db.execute("SELECT COUNT(*), MAX(id) FROM observations").fetchone()
+
+    def sources(self):
+        return [r[0] for r in self.db.execute(
+            "SELECT DISTINCT source FROM observations ORDER BY source")]
+
+    def observations(self, since=None, until=None, source=None):
+        '''Returns (url, submitted_at datetime, target) tuples, oldest first.'''
+        sql = "SELECT url, submitted_at, target FROM observations WHERE 1=1"
+        args = []
+        if since is not None:
+            sql += " AND submitted_at >= ?"
+            args.append(since.isoformat())
+        if until is not None:
+            sql += " AND submitted_at <= ?"
+            args.append(until.isoformat())
+        if source:
+            sql += " AND source = ?"
+            args.append(source)
+        sql += " ORDER BY submitted_at"
+        return [(url, datetime.fromisoformat(ts), target)
+                for url, ts, target in self.db.execute(sql, args)]
+
+    def time_range(self):
+        lo, hi = self.db.execute(
+            "SELECT MIN(submitted_at), MAX(submitted_at) FROM observations").fetchone()
+        if lo is None:
+            return None, None
+        return datetime.fromisoformat(lo), datetime.fromisoformat(hi)

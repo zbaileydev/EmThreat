@@ -1,0 +1,41 @@
+id = "wordpress"
+name = "WordPress"
+kind = "cms"
+platform = "php"
+description = "Blogging platform and CMS. Phishing pages are often dropped through vulnerable plugins, themes or writable upload folders."
+
+[[fingerprint]]
+path = "wp-content/"
+confidence = "high"
+
+[[fingerprint]]
+path = "wp-includes/"
+confidence = "high"
+
+[[fingerprint]]
+path = "wp-admin/"
+confidence = "high"
+
+[[fingerprint]]
+path = "wp-content/uploads/"
+confidence = "high"
+note = "Writable upload folder; a common drop location after any compromise."
+
+[[fingerprint]]
+path = "wp-content/plugins/{name}/"
+confidence = "high"
+child = "wordpress:plugin-{name}"
+
+[[fingerprint]]
+path = "wp-content/themes/{name}/"
+confidence = "high"
+child = "wordpress:theme-{name}"
+
+[[software]]
+id = "wordpress:theme-vistered-little"
+name = "Vistered Little theme"
+kind = "theme"
+  [[software.reference]]
+  title = "Vistered Little 1.6a (skin) remote file disclosure (milw0rm 3999), cited in the UAB paper"
+  url = "https://www.exploit-db.com/exploits/3999"
+  date = "2007-05"
