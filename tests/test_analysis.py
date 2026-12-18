@@ -134,6 +134,8 @@ class AnalysisTests(unittest.TestCase):
         detail = self.analysis.detail("joomla:com_expose")
         self.assertTrue(detail["references"])
         self.assertEqual(detail["paths"][0]["pattern"], "components/com_expose/expose/img/")
+        self.assertEqual(self.analysis.detail("xoops")["paths"][0]["pattern"],
+                         "xoops_lib/modules/bank/")
         self.assertEqual(len(detail["weekly"]), len(detail["weeks"]))
         self.assertIsNone(self.analysis.detail("nope"))
         family = self.analysis.detail("joomla")

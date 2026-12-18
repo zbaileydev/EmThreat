@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 
 from .catalog import HIGH, KIT, NOISE, split_path
-from .patterns import count_patterns, parse_url
+from .patterns import PREFIX, count_patterns, parse_url
 
 WINDOW_DAYS = 7
 BASELINE_WEEKS = 8
@@ -213,7 +213,9 @@ class Analysis:
         sw = self.catalog.get(sid)
         rows = [self.parsed[i] for i in stat.urls]
         rows.sort(key=lambda r: r.submitted_at, reverse=True)
-        patterns = count_patterns([r.url for r in rows], min_urls=1, min_domains=1)
+        # Full paths from the web root: what an admin would search their logs for.
+        patterns = count_patterns([r.url for r in rows], min_urls=1, min_domains=1,
+                                  kinds=(PREFIX,))
         domains = Counter()
         targets = Counter()
         for r in rows:
