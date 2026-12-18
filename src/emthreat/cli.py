@@ -10,71 +10,43 @@ that software may have a new exploit targeting it.
 emthreat --help
 '''
 import argparse
-import os
 import sys
-from concurrent.futures import ProcessPoolExecutor
 from time import perf_counter as timer
 
-from . import __version__, chunking, dataset_utility, fetch
+from . import __version__, fetch
 from .known_paths import identify_software
-from .lcs import driver
+from .patterns import PREFIX, SEGMENT, count_patterns
 
-DEFAULT_MIN_COUNT = 10
-DEFAULT_MIN_LENGTH = 5
-
-
-def block_lcs(blocks, workers=None):
-    '''Run LCS on each block, in parallel across processes.
-
-    LCS is CPU-bound pure Python, so threads are held back by the GIL;
-    separate processes give real parallelism. Returns [{url: count}, ...].
-    '''
-    if not blocks:
-        return []
-    if workers is None:
-        workers = os.cpu_count() or 1
-    workers = max(1, min(workers, len(blocks)))
-    if workers == 1:
-        return [driver(block) for block in blocks]
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        return list(pool.map(driver, blocks))
+DEFAULT_MIN_URLS = 2
+DEFAULT_MIN_DOMAINS = 2
+DEFAULT_MIN_DEPTH = 1
+DEFAULT_LIMIT = 50
 
 
-def format_results(new_results):
-    return [f"URL:{path} Count: {count}" for path, count in new_results]
+def format_report(patterns, limit=None):
+    '''Returns the report lines (a header plus one row per pattern).'''
+    shown = patterns if limit is None else patterns[:limit]
+    width = max([len(p.pattern) for p in shown] + [len("PATTERN")])
+    lines = [f"{'PATTERN':<{width}}  {'KIND':<7}  {'URLS':>6}  {'DOMAINS':>7}"]
+    for p in shown:
+        lines.append(f"{p.pattern:<{width}}  {p.kind:<7}  {p.url_count:>6}  {p.domain_count:>7}")
+    return lines
 
 
-def print_output(new_results):
-    print(f"{len(new_results)} results found after cleaning output.")
-    for line in format_results(new_results):
-        print(line)
+def print_output(patterns, limit=DEFAULT_LIMIT):
+    print(f"{len(patterns)} patterns found.")
+    if patterns:
+        for line in format_report(patterns, limit):
+            print(line)
+        if limit is not None and len(patterns) > limit:
+            print(f"... {len(patterns) - limit} more. Use --limit or -o save to see them all.")
 
 
-def save_output(new_results, file_name):
+def save_output(patterns, file_name):
     with open(file_name, "w") as file:
-        for line in format_results(new_results):
+        for line in format_report(patterns):
             file.write(line + "\n")
-    print(f"Wrote {len(new_results)} results to {file_name}")
-
-
-def loop_dict(results, freq=DEFAULT_MIN_COUNT, minlength=DEFAULT_MIN_LENGTH):
-    '''Keep substrings seen more than `freq` times and longer than `minlength` characters.'''
-    reslen = sum(len(block) for block in results)
-    print(f"EmThreat has found {reslen} common substrings.")
-    print(f"Searching for substrings that appear more than {freq} times "
-          f"and are longer than {minlength} characters.")
-    new_results = []
-    for pair in results:
-        for value, count in pair.items():
-            if count > freq and len(value) > minlength:
-                new_results.append([value, count])
-    # Returns 2D array of paths that only have directories and their counts.
-    return directory_elim(new_results)
-
-
-def directory_elim(results):
-    # Input is a 2D array of [value, count]. Keep paths with a directory level.
-    return [pair for pair in results if dataset_utility.high_level(pair[0])]
+    print(f"Wrote {len(patterns)} patterns to {file_name}")
 
 
 def positive_int(value):
@@ -121,16 +93,28 @@ def build_parser():
     parser.add_argument('--no-graph', dest='no_graph', action="store_true",
                         help="Skip building the graph.")
     parser.add_argument('-t', '--top', dest='top', type=positive_int, default=10,
-                        help="Number of paths to show in the graph (default: 10).")
-    parser.add_argument('-m', '--min-count', dest='min_count', type=non_negative_int,
-                        default=DEFAULT_MIN_COUNT,
-                        help="Only report substrings seen more than this many times "
-                             f"(default: {DEFAULT_MIN_COUNT}). Lower it for small inputs.")
-    parser.add_argument('-b', '--blocks', dest='blocks', type=positive_int,
-                        default=chunking.BLOCK_SIZE,
-                        help=f"Number of blocks to split the input into (default: {chunking.BLOCK_SIZE}).")
-    parser.add_argument('-w', '--workers', dest='workers', type=positive_int, default=None,
-                        help="Number of worker processes (default: number of CPUs).")
+                        help="Number of patterns to show in the graph (default: 10).")
+    parser.add_argument('-l', '--limit', dest='limit', type=positive_int, default=DEFAULT_LIMIT,
+                        help=f"Number of patterns to print (default: {DEFAULT_LIMIT}). "
+                             "Saved reports include all of them.")
+    parser.add_argument('-m', '--min-urls', dest='min_urls', type=positive_int,
+                        default=DEFAULT_MIN_URLS,
+                        help="Only report patterns seen on at least this many distinct URLs "
+                             f"(default: {DEFAULT_MIN_URLS}).")
+    parser.add_argument('-d', '--min-domains', dest='min_domains', type=positive_int,
+                        default=DEFAULT_MIN_DOMAINS,
+                        help="Only report patterns seen on at least this many distinct domains "
+                             f"(default: {DEFAULT_MIN_DOMAINS}).")
+    parser.add_argument('--min-depth', dest='min_depth', type=positive_int,
+                        default=DEFAULT_MIN_DEPTH,
+                        help="Only report patterns with at least this many directories "
+                             f"(default: {DEFAULT_MIN_DEPTH}).")
+    parser.add_argument('-k', '--kind', dest='kind', default=SEGMENT,
+                        choices=[SEGMENT, PREFIX, "both"],
+                        help="segment: directory runs anywhere in the path (default). "
+                             "prefix: directory paths anchored at the web root.")
+    parser.add_argument('--all-patterns', dest='all_patterns', action="store_true",
+                        help="Keep shorter patterns even when a longer one covers exactly the same URLs.")
     return parser
 
 
@@ -147,33 +131,36 @@ def main(argv=None):
               file=sys.stderr)
         return 2
 
-    # Grabs just the paths from the URLs.
-    words = dataset_utility.path_clean(urls)
-    print(f"Read {len(urls)} URLs, {len(words)} usable paths.")
-
+    kinds = (PREFIX, SEGMENT) if args.kind == "both" else (args.kind,)
     start = timer()
-    blocks = chunking.block_gen(words, args.blocks)
-    results = block_lcs(blocks, args.workers)
-    print(f'Finished in {(timer() - start) / 60:.2f} minutes\n')
-
-    cleaned_results = loop_dict(results, freq=args.min_count)
-    if not cleaned_results and args.min_count > 0:
-        print(f"No paths appeared more than {args.min_count} times. "
-              "For small inputs, try a lower --min-count.")
+    patterns = count_patterns(
+        urls,
+        min_urls=args.min_urls,
+        min_domains=args.min_domains,
+        min_depth=args.min_depth,
+        kinds=kinds,
+        collapse=not args.all_patterns,
+    )
+    print(f"Counted patterns over {len(urls)} URLs in {timer() - start:.2f} seconds.\n")
+    if not patterns and (args.min_urls > 1 or args.min_domains > 1):
+        print("No patterns met the thresholds. For small inputs, try lower "
+              "--min-urls and --min-domains.")
 
     if args.output == "print":
-        print_output(cleaned_results)
+        print_output(patterns, args.limit)
     else:
-        save_output(cleaned_results, args.name)
+        save_output(patterns, args.name)
 
     if args.software:
-        software_count = identify_software(cleaned_results)
+        software_count = identify_software([p.as_row() for p in patterns])
         for software, count in software_count.items():
-            print(f"There are {count} URL paths related to {software}")
+            print(f"There are {count} URL path patterns related to {software}")
 
     if not args.no_graph:
         from .urlgraph import URLGraph
-        written = URLGraph(cleaned_results, args.top).build_graph(args.graph)
+        # Graph by distinct domains, the more trustworthy count.
+        rows = [[p.pattern, p.domain_count] for p in patterns]
+        written = URLGraph(rows, args.top).build_graph(args.graph)
         if written:
             print(f"Saved graph to {written}")
         else:

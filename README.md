@@ -9,6 +9,14 @@ This is built off of the amazing research done by [UAB's Center for Cyber Securi
 
 ## Updates
 
+### 1.5
+- Pattern counting rebuilt. Instead of running longest-common-substring on pairs of URLs inside 20 blocks, EmThreat counts directory patterns across the whole dataset in one pass. Each pattern is reported once, with the number of distinct URLs and distinct domains it appears on, and results no longer depend on input order or block boundaries.
+- Two-level paths such as `wp-admin/includes/` are no longer dropped.
+- Embedded target URLs and victim email addresses in paths are cut off before counting.
+- Installable `emthreat` command, headless graph output, friendlier errors.
+
+### 1.4
+
 - Speed boost by revisiting how chunking.py works and moving async calls from lcs.py to emthreat.py. (0.55 minutes on 10k URLs to 0.07 minutes!)
 - Graphs are now back by default! (Toggles and options coming soon)
 - Cleaned up code, other performance improvements.
@@ -33,7 +41,8 @@ Dependencies (installed automatically): matplotlib, requests.
 ### Usage
 ```
 emthreat -f FILE [-c COUNT] [-i {csv,json,txt}] [-o {print,save}] [-n NAME] [-s]
-         [-g GRAPH] [--no-graph] [-t TOP] [-m MIN_COUNT] [-b BLOCKS] [-w WORKERS]
+         [-g GRAPH] [--no-graph] [-t TOP] [-l LIMIT] [-m MIN_URLS] [-d MIN_DOMAINS]
+         [--min-depth N] [-k {segment,prefix,both}] [--all-patterns]
 ```
 
 | Option | Default | Meaning |
@@ -44,28 +53,40 @@ emthreat -f FILE [-c COUNT] [-i {csv,json,txt}] [-o {print,save}] [-n NAME] [-s]
 | `-o, --output` | `print` | Print results to the screen or `save` them to a file. |
 | `-n, --name` | `report.txt` | Report file name when using `-o save`. |
 | `-s, --software` | off | Print matches against known software paths. |
-| `-g, --graph` | `emthreat_graph.png` | Image file the bar graph is saved to. Works on headless machines. |
+| `-g, --graph` | `emthreat_graph.png` | Image file the bar graph (by distinct domains) is saved to. Works on headless machines. |
 | `--no-graph` | off | Skip building the graph. |
-| `-t, --top` | 10 | Number of paths shown in the graph. |
-| `-m, --min-count` | 10 | Only report substrings seen more than this many times. Lower it for small inputs. |
-| `-b, --blocks` | 20 | Number of blocks the input is split into. |
-| `-w, --workers` | CPU count | Number of worker processes for the LCS step. |
+| `-t, --top` | 10 | Number of patterns shown in the graph. |
+| `-l, --limit` | 50 | Number of patterns printed. Saved reports include all of them. |
+| `-m, --min-urls` | 2 | Only report patterns seen on at least this many distinct URLs. |
+| `-d, --min-domains` | 2 | Only report patterns seen on at least this many distinct domains. |
+| `--min-depth` | 1 | Only report patterns with at least this many directories. |
+| `-k, --kind` | `segment` | `segment`: directory runs anywhere in the path. `prefix`: anchored at the web root. `both`. |
+| `--all-patterns` | off | Keep shorter patterns even when a longer one covers exactly the same URLs. |
 
 Example: `emthreat -f verified_online.json -i json -c 5000 -s -o save -n report.txt`
 
-Run the tests with `python -m unittest discover -s tests` after installing.
+Example output:
+
+```
+PATTERN                         KIND       URLS  DOMAINS
+wp-content/                     segment       4        4
+wp-admin/includes/              segment       3        3
+wp-content/plugins/kit/secure/  segment       3        3
+```
+
+Run the tests with `pip install -e ".[dev]"` and then `pytest`.
 
 ## Contributing
 The code lives in `src/emthreat/`. cli.py is the main driver file that handles arguments, calls functions from supporting libraries, and executes the output.
 
-lcs.py handles the longest-common-substring code. It also has a driver to iterate over a combination of every possible input. This needs to have a suffix tree implementation added to considerably speed up  the n\*m computation time.
+patterns.py parses URLs into domain and directories and counts shared path patterns across the whole dataset.
 
-dataset_utility.py cleans up the URLs and has code for interacting with XLS files.
-
-chunking.py holds functions to break up large datasets to improve the speed of lcs.py. 
+dataset_utility.py has code for interacting with JSON and XLS files.
 
 fetch.py holds functions for interacting with PhishTank and pulling data from local files.
 
 urlgraph.py builds the Graph.
 
 known_paths.py has functions related to comparing software paths to known software.
+
+tests/ holds the pytest tests. tests/sample_urls.txt is the fixed URL sample the pattern tests run against.

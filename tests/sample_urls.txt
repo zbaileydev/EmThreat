@@ -1,0 +1,18 @@
+http://alpha.example/wp-admin/includes/login.php
+https://beta.example/wp-admin/includes/office365/index.html?email=x@y.com
+http://gamma.example/blog/wp-admin/includes/
+http://delta.example/wp-content/plugins/kit/secure/verify.php
+http://epsilon.example/site/wp-content/plugins/kit/secure/
+http://zeta.example/wp-content/plugins/kit/secure/login/index.php
+http://alpha.example/wp-content/uploads/2020/a.php
+http://onesite.example/paypal/update/a.php
+http://onesite.example/paypal/update/b.php
+http://onesite.example/paypal/update/c.php
+http://ONESITE.example/paypal/update/c.php
+http://eta.example/redirect/https://bank.example/login/
+http://theta.example/redirect/http//bank.example/login/
+http://iota.example/mail/victim@corp.example/owa/
+http://alpha.example/wp-admin/includes/login.php
+not a url at all
+
+http://kappa.example/

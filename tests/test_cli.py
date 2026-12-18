@@ -2,26 +2,13 @@ import os
 import tempfile
 import unittest
 
-from emthreat import chunking, cli, fetch
+from emthreat import cli, fetch
 
 PATHS = ["wp-admin/includes/", "paypal/secure/update/", "dropbox/files/share/"]
 
 
 def make_urls(n):
     return [f"http://site{i}.com/a{i % 7}/{PATHS[i % 3]}p{i}/index.php" for i in range(n)]
-
-
-class BlockGenTests(unittest.TestCase):
-    def test_keeps_every_item(self):
-        for n in [0, 1, 12, 49, 50, 99, 100, 999, 1013, 5000]:
-            items = list(range(n))
-            self.assertEqual(sum(chunking.block_gen(items), []), items)
-
-    def test_small_input_is_one_block(self):
-        self.assertEqual(len(chunking.block_gen(list(range(12)))), 1)
-
-    def test_no_empty_blocks(self):
-        self.assertTrue(all(chunking.block_gen(list(range(1013)))))
 
 
 class CliTests(unittest.TestCase):
@@ -43,18 +30,26 @@ class CliTests(unittest.TestCase):
         small = os.path.join(self.dir.name, "small.txt")
         with open(small, "w") as f:
             f.write("\n".join(make_urls(12)))
-        words = cli.dataset_utility.path_clean(fetch.open_database(small, None, "txt"))
-        results = cli.block_lcs(chunking.block_gen(words), workers=1)
-        self.assertTrue(cli.loop_dict(results, freq=1))
+        patterns = cli.count_patterns(fetch.open_database(small, None, "txt"))
+        found = {p.pattern: p for p in patterns}
+        # 12 URLs, 4 per path, each on its own domain.
+        self.assertEqual(found["wp-admin/includes/"].domain_count, 4)
 
     def test_end_to_end_saves_report_and_graph(self):
         report = os.path.join(self.dir.name, "report.txt")
         graph = os.path.join(self.dir.name, "graph.png")
-        rc = cli.main(["-f", self.txt, "-o", "save", "-n", report, "-g", graph, "-w", "2"])
+        rc = cli.main(["-f", self.txt, "-o", "save", "-n", report, "-g", graph])
         self.assertEqual(rc, 0)
         with open(report) as f:
             self.assertIn("wp-admin/includes/", f.read())
         self.assertTrue(os.path.getsize(graph) > 0)
+
+    def test_new_options_parse(self):
+        args = cli.build_parser().parse_args(
+            ["-f", "x", "-m", "3", "-d", "4", "--min-depth", "2", "-k", "both", "--all-patterns"])
+        self.assertEqual((args.min_urls, args.min_domains, args.min_depth, args.kind),
+                         (3, 4, 2, "both"))
+        self.assertTrue(args.all_patterns)
 
     def test_missing_file_returns_error(self):
         self.assertEqual(cli.main(["-f", os.path.join(self.dir.name, "nope.txt")]), 2)
