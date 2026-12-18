@@ -67,7 +67,7 @@ def remove_websites(url):
 def find_emails(url):
     import re
     # Search for emails
-    emails = re.findall("([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)", url)
+    emails = re.findall(r"([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)", url)
     if len(emails) > 0:
         # If we have an email, split on the first one.
         # Then return everything in front of it.
