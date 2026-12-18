@@ -5,7 +5,6 @@ This library handles fetching information from online, downloading databses, etc
 It also contains generic functions for interacting with data. 
 '''
 import json
-from bs4 import BeautifulSoup
 import requests
 
 ID = "YOUR PHISHTANK ID"
@@ -29,25 +28,31 @@ def download_new_database(filetype, filename):
 def loop_data(file, entries, csv):
     urls = []
     for count, value in enumerate(file):
-        if count == entries:
+        if entries is not None and count == entries:
             break
         # If we have a CSV, split on commas.
         # PhishTank's CSV's have URLs in the 2nd column.
         if csv:
-            urls.append(value.split(",")[1])
+            columns = value.split(",")
+            if len(columns) > 1:
+                urls.append(columns[1])
         # Else append normally.
         else:
-            urls.append(value.strip())
+            value = value.strip()
+            if value:
+                urls.append(value)
     return urls
 
 # Function to open a database based on the file type.
+# entries=None reads every URL in the file.
 def open_database(db, entries, filetype):
     urls = []
     with open(db) as file:
         if filetype == "json":
             data = json.load(file)
             # Append data from JSON to the URLs array.
-            for url in range(min(entries, len(data))):
+            limit = len(data) if entries is None else min(entries, len(data))
+            for url in range(limit):
                 urls.append(data[url]['url'])
         elif filetype == "csv":
             urls = loop_data(file, entries, True)
