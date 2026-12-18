@@ -460,11 +460,32 @@ function openStackEditor(stack) {
     if (r.parent && !items.some((c) => c.id === r.id)) items.push({ id: r.id, name: r.name, kind: r.kind, parent: r.parent, family: r.family });
   }
   const families = items.filter((c) => !c.parent).sort((a, b) => a.name.localeCompare(b.name));
-  holder.replaceChildren(...families.map((f) => [
-    h('label', {}, h('input', { type: 'checkbox', value: f.id, checked: chosen.has(f.id) }), f.name, h('span', { class: 'chip kind' }, f.kind)),
-    items.filter((c) => c.parent === f.id).sort((a, b) => a.name.localeCompare(b.name))
-      .map((c) => h('label', { class: 'child' }, h('input', { type: 'checkbox', value: c.id, checked: chosen.has(c.id) }), c.name)),
-  ]).flat(2));
+  // Checking a platform checks all of its children (and covers ones not seen
+  // yet); unchecking any child turns the platform into a partial pick.
+  holder.replaceChildren(...families.map((f) => {
+    const familyBox = h('input', { type: 'checkbox', value: f.id, dataset: { family: f.id }, checked: chosen.has(f.id) });
+    const childBoxes = items.filter((c) => c.parent === f.id).sort((a, b) => a.name.localeCompare(b.name))
+      .map((c) => h('input', { type: 'checkbox', value: c.id, dataset: { parent: f.id },
+        checked: chosen.has(f.id) || chosen.has(c.id) }));
+    const sync = () => {
+      const on = childBoxes.filter((b) => b.checked).length;
+      familyBox.indeterminate = on > 0 && on < childBoxes.length;
+    };
+    familyBox.addEventListener('change', () => {
+      childBoxes.forEach((b) => { b.checked = familyBox.checked; });
+      familyBox.indeterminate = false;
+    });
+    childBoxes.forEach((b) => b.addEventListener('change', () => {
+      if (!b.checked) familyBox.checked = false;
+      else if (childBoxes.every((x) => x.checked)) familyBox.checked = true;
+      sync();
+    }));
+    sync();
+    return [
+      h('label', {}, familyBox, f.name, h('span', { class: 'chip kind' }, f.kind)),
+      childBoxes.map((b) => h('label', { class: 'child' }, b, items.find((c) => c.id === b.value).name)),
+    ];
+  }).flat(2));
   dlg.showModal();
 }
 
@@ -480,7 +501,11 @@ document.getElementById('stack-save').addEventListener('click', async (e) => {
   const form = document.getElementById('stack-form');
   if (!form.reportValidity()) return;
   const name = form.elements.name.value.trim();
-  const software = [...document.querySelectorAll('#stack-options input:checked')].map((i) => i.value);
+  // A checked platform is saved alone (it already includes every child);
+  // otherwise the individually checked children are saved.
+  const checked = [...document.querySelectorAll('#stack-options input:checked')];
+  const fullFamilies = new Set(checked.filter((i) => i.dataset.family).map((i) => i.value));
+  const software = checked.filter((i) => !fullFamilies.has(i.dataset.parent)).map((i) => i.value);
   const original = form.dataset.original || name;
   await api('/api/stacks/' + encodeURIComponent(original), {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, software }) });
