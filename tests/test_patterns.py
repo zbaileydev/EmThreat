@@ -1,24 +1,18 @@
 import os
-import sys
 
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-
-from patterns import PREFIX, SEGMENT, count_patterns, parse_url, url_patterns  # noqa: E402
+from emthreat.patterns import PREFIX, SEGMENT, count_patterns, parse_url, url_patterns
 
 SAMPLE = os.path.join(os.path.dirname(__file__), "sample_urls.txt")
-
 
 @pytest.fixture(scope="module")
 def sample():
     with open(SAMPLE) as f:
         return [line.rstrip("\n") for line in f]
 
-
 def by_pattern(results, kind=SEGMENT):
     return {p.pattern: p for p in results if p.kind == kind}
-
 
 # --- parse_url -------------------------------------------------------------
 
@@ -42,18 +36,15 @@ def by_pattern(results, kind=SEGMENT):
 def test_parse_url(raw, expected):
     assert parse_url(raw) == expected
 
-
 @pytest.mark.parametrize("raw", ["", "   ", None, "http:///nohost/"])
 def test_parse_url_rejects_junk(raw):
     assert parse_url(raw) is None
-
 
 def test_duplicate_urls_count_once():
     urls = ["http://a.example/x/y/1.php", "https://A.EXAMPLE/x/y/1.php",
             "http://b.example/x/y/1.php"]
     p = by_pattern(count_patterns(urls))["x/y/"]
     assert (p.url_count, p.domain_count) == (2, 2)
-
 
 def test_url_patterns_counts_each_once():
     found = url_patterns(["a", "b", "a", "b"])
@@ -63,12 +54,10 @@ def test_url_patterns_counts_each_once():
     assert (PREFIX, "a/b/a/", 3) in found
     assert (PREFIX, "b/", 1) not in found
 
-
 def test_url_patterns_respects_max_run():
     found = url_patterns(list("abcdef"), max_run=2)
     assert max(d for k, _, d in found if k == SEGMENT) == 2
     assert max(d for k, _, d in found if k == PREFIX) == 6
-
 
 # --- count_patterns on the fixed sample -----------------------------------
 
@@ -79,12 +68,10 @@ def test_two_level_paths_are_reported(sample):
     # alpha (listed twice, counted once), beta, gamma (under /blog/).
     assert (p.url_count, p.domain_count) == (3, 3)
 
-
 def test_patterns_are_reported_once(sample):
     results = count_patterns(sample, kinds=(PREFIX, SEGMENT))
     keys = [(p.kind, p.pattern) for p in results]
     assert len(keys) == len(set(keys))
-
 
 def test_collapse_keeps_most_specific(sample):
     results = by_pattern(count_patterns(sample))
@@ -98,12 +85,10 @@ def test_collapse_keeps_most_specific(sample):
     assert results["wp-content/"].url_count == 4
     assert results["wp-content/"].domain_count == 4
 
-
 def test_without_collapse_all_patterns_present(sample):
     results = by_pattern(count_patterns(sample, collapse=False))
     assert results["wp-admin/"].url_count == 3
     assert results["wp-content/plugins/kit/"].url_count == 3
-
 
 def test_domain_count_separates_one_site_from_many(sample):
     # Three distinct paypal URLs on one site (the uppercase-host copy is the
@@ -113,7 +98,6 @@ def test_domain_count_separates_one_site_from_many(sample):
     assert loose["paypal/update/"].domain_count == 1
     assert "paypal/update/" not in by_pattern(count_patterns(sample))
 
-
 def test_prefix_kind_is_anchored(sample):
     results = by_pattern(count_patterns(sample, kinds=(PREFIX,)), PREFIX)
     # gamma's /blog/wp-admin/includes/ is not a root-anchored match.
@@ -121,25 +105,21 @@ def test_prefix_kind_is_anchored(sample):
     # epsilon's /site/wp-content/... likewise.
     assert results["wp-content/plugins/kit/secure/"].domain_count == 2
 
-
 def test_embedded_targets_do_not_create_patterns(sample):
     results = by_pattern(count_patterns(sample, min_domains=1, min_urls=1))
     assert "login/" not in results or results["login/"].domain_count == 1
     assert "bank.example/" not in results
     assert "owa/" not in results
 
-
 def test_thresholds(sample):
     results = count_patterns(sample, min_urls=4, min_domains=4)
     assert [p.pattern for p in results] == ["wp-content/"]
     assert all(p.depth >= 2 for p in count_patterns(sample, min_depth=2))
 
-
 def test_sorted_by_domains_then_urls(sample):
     results = count_patterns(sample, min_domains=1)
     keys = [(-p.domain_count, -p.url_count) for p in results]
     assert keys == sorted(keys)
-
 
 def test_order_independent(sample):
     forward = count_patterns(sample, kinds=(PREFIX, SEGMENT))

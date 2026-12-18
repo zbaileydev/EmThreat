@@ -1,0 +1,59 @@
+import os
+import tempfile
+import unittest
+
+from emthreat import cli, fetch
+
+PATHS = ["wp-admin/includes/", "paypal/secure/update/", "dropbox/files/share/"]
+
+
+def make_urls(n):
+    return [f"http://site{i}.com/a{i % 7}/{PATHS[i % 3]}p{i}/index.php" for i in range(n)]
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.txt = os.path.join(self.dir.name, "urls.txt")
+        with open(self.txt, "w") as f:
+            f.write("\n".join(make_urls(300)))
+
+    def test_count_and_output_are_optional(self):
+        self.assertIsNone(cli.build_parser().parse_args(["-f", "x"]).count)
+        self.assertEqual(cli.build_parser().parse_args(["-f", "x"]).output, "print")
+
+    def test_reads_all_urls_when_count_omitted(self):
+        self.assertEqual(len(fetch.open_database(self.txt, None, "txt")), 300)
+
+    def test_small_input_finds_paths(self):
+        small = os.path.join(self.dir.name, "small.txt")
+        with open(small, "w") as f:
+            f.write("\n".join(make_urls(12)))
+        patterns = cli.count_patterns(fetch.open_database(small, None, "txt"))
+        found = {p.pattern: p for p in patterns}
+        # 12 URLs, 4 per path, each on its own domain.
+        self.assertEqual(found["wp-admin/includes/"].domain_count, 4)
+
+    def test_end_to_end_saves_report_and_graph(self):
+        report = os.path.join(self.dir.name, "report.txt")
+        graph = os.path.join(self.dir.name, "graph.png")
+        rc = cli.main(["-f", self.txt, "-o", "save", "-n", report, "-g", graph])
+        self.assertEqual(rc, 0)
+        with open(report) as f:
+            self.assertIn("wp-admin/includes/", f.read())
+        self.assertTrue(os.path.getsize(graph) > 0)
+
+    def test_new_options_parse(self):
+        args = cli.build_parser().parse_args(
+            ["-f", "x", "-m", "3", "-d", "4", "--min-depth", "2", "-k", "both", "--all-patterns"])
+        self.assertEqual((args.min_urls, args.min_domains, args.min_depth, args.kind),
+                         (3, 4, 2, "both"))
+        self.assertTrue(args.all_patterns)
+
+    def test_missing_file_returns_error(self):
+        self.assertEqual(cli.main(["-f", os.path.join(self.dir.name, "nope.txt")]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
