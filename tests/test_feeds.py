@@ -43,8 +43,9 @@ URLHAUS = (
 )
 
 PHISHSTATS = json.dumps([
-    {"id": 77, "url": "https://login.example.net/joomla/administrator/x/", "ip": "192.0.2.10",
-     "countrycode": "DE", "asn": "AS64501", "date": "2026-12-18T09:00:00.000Z", "score": 7.1,
+    {"id": 77, "url": "https://login.example.net/joomla/administrator/x/?a=1&amp;b=2", "ip": "192.0.2.10",
+     "countrycode": "DE", "countryname": "Germany", "asn": "AS64501", "bgp": "192.0.2.0/24",
+     "isp": "EXAMPLE-DE GmbH", "date": "2026-12-18T09:00:00.000Z", "score": 7.1,
      "title": "Sign in", "tld": "net"},
 ])
 
@@ -92,7 +93,9 @@ class FormatTests(unittest.TestCase):
 
     def test_phishstats(self):
         (r,) = PhishStats(KeyStore(tempfile.gettempdir())).parse(PHISHSTATS)
-        self.assertEqual((r.ip, r.asn, r.country, r.source_id), ("192.0.2.10", 64501, "DE", "77"))
+        self.assertEqual((r.ip, r.asn, r.as_name, r.country, r.source_id),
+                         ("192.0.2.10", 64501, "EXAMPLE-DE GmbH", "DE", "77"))
+        self.assertTrue(r.url.endswith("?a=1&b=2"))
 
     def test_txt_and_comments(self):
         records = list(read_records("# header\nhttp://a.example/x/\n\nhttps://b.example/y\n", "txt", NOW,

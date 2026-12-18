@@ -212,7 +212,7 @@ class UrlRecord:
             host=str(pick("host") or ""),
             ip=pick("ip", "ip_address"),
             asn=pick("asn", "announcing_network"),
-            as_name=pick("as_name", "asname", "as_org"),
+            as_name=pick("as_name", "asname", "as_org", "isp"),
             country=pick("country", "countrycode", "country_code", "cc"),
             threat_type=str(pick("threat_type", "threat") or PHISHING),
             target=str(pick("target", "brand") or ""),

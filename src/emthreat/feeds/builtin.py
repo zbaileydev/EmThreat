@@ -6,6 +6,7 @@ December 2026. Every feed also accepts a "url" value in its keys.toml section
 (or EMTHREAT_<FEED>_URL) that replaces the default endpoint, so a moved or
 personal feed URL does not need a code change.
 '''
+import html
 import json
 from datetime import timedelta
 
@@ -147,7 +148,11 @@ class PhishStats(Feed):
         return Fetched(json.dumps(rows).encode(), "json")
 
     def parse(self, text):
-        return read_records(text, "json", source=self.name)
+        for record in read_records(text, "json", source=self.name):
+            # PhishStats returns some URLs HTML-escaped ("&amp;" in queries).
+            if "&amp;" in record.url:
+                record.url = html.unescape(record.url)
+            yield record
 
 
 class OpenPhishPremium(Feed):
