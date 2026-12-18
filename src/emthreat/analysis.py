@@ -38,6 +38,12 @@ class Parsed:
     submitted_at: object
     target: str
     matches: list = field(default_factory=list)
+    ip: object = None
+    asn: object = None
+    as_name: object = None
+    country: object = None
+    sources: list = field(default_factory=list)
+    threat_type: str = "phishing"
 
 
 @dataclass
@@ -86,12 +92,10 @@ class Analysis:
         self.window_days = window_days
         self.min_emerging_domains = min_emerging_domains
         self.parsed = []
-        for url, submitted_at, target in observations:
-            result = parse_url(url)
-            if result is None:
-                continue
-            domain, directories = result
-            self.parsed.append(Parsed(url, domain, directories, submitted_at, target))
+        for item in observations:
+            row = _to_parsed(item)
+            if row is not None:
+                self.parsed.append(row)
 
         times = [p.submitted_at for p in self.parsed]
         self.first = min(times) if times else None
@@ -218,10 +222,19 @@ class Analysis:
                                   kinds=(PREFIX,))
         domains = Counter()
         targets = Counter()
+        networks = defaultdict(set)
+        countries = defaultdict(set)
+        as_names = {}
         for r in rows:
             domains[r.domain] += 1
             if r.target:
                 targets[r.target] += 1
+            if r.asn is not None:
+                networks[r.asn].add(r.domain)
+                if r.as_name:
+                    as_names[r.asn] = r.as_name
+            if r.country:
+                countries[r.country].add(r.domain)
         children = []
         for child_id, count in stat.captured.most_common():
             if child_id in self.stats:
@@ -234,9 +247,15 @@ class Analysis:
             "paths": [{"pattern": p.pattern, "urls": p.url_count, "domains": p.domain_count}
                       for p in patterns[:50]],
             "samples": [{"url": r.url, "domain": r.domain, "target": r.target,
-                         "submitted_at": r.submitted_at.isoformat()} for r in rows[:samples]],
+                         "submitted_at": r.submitted_at.isoformat(), "ip": r.ip,
+                         "asn": r.asn, "country": r.country, "sources": r.sources}
+                        for r in rows[:samples]],
             "top_domains": [{"domain": d, "urls": c} for d, c in domains.most_common(15)],
             "targets": [{"target": t, "urls": c} for t, c in targets.most_common(10)],
+            "networks": [{"asn": a, "as_name": as_names.get(a, ""), "domains": len(d)}
+                         for a, d in sorted(networks.items(), key=lambda kv: -len(kv[1]))[:10]],
+            "countries": [{"country": c, "domains": len(d)}
+                          for c, d in sorted(countries.items(), key=lambda kv: -len(kv[1]))[:10]],
             "children_rows": children,
         })
         return row
@@ -279,6 +298,26 @@ class Analysis:
             "as_of": self.as_of.isoformat() if self.as_of else None,
             "window_days": self.window_days,
         }
+
+
+def _to_parsed(item):
+    '''
+    Accepts a UrlRecord (from Store.records) or a (url, submitted_at, target)
+    tuple, so callers with only URLs and times still work.
+    '''
+    if isinstance(item, tuple):
+        url, submitted_at, target = item[:3]
+        extra = {}
+    else:
+        url, submitted_at, target = item.url, item.submitted_at, item.target
+        extra = {"ip": item.ip, "asn": item.asn, "as_name": item.as_name,
+                 "country": item.country, "threat_type": item.threat_type,
+                 "sources": list(item.provenance.get("sources") or [item.source])}
+    result = parse_url(url)
+    if result is None:
+        return None
+    domain, directories = result
+    return Parsed(url, domain, directories, submitted_at, target, **extra)
 
 
 def _contains(haystack, needle):

@@ -146,3 +146,20 @@ dialog fieldset > select { width: 100%; }
 .stack-options label.child { padding-left: 22px; }
 .stack-options label > input { display: inline-block; width: auto; margin: 0; flex: none; }
 #stack-filter { width: 100%; }
+
+/* feeds dialog */
+dialog.wide { width: min(760px, 96vw); }
+.feeds-list { display: grid; gap: 10px; margin: 12px 0; }
+.feed { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.feed-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.feed-head h3 { margin: 0; font-size: 15px; }
+.feed-head .spacer { flex: 1; }
+.feed p { margin: 6px 0; }
+.feed .key-row { display: flex; gap: 8px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
+.key-row input { flex: 1; min-width: 180px; }
+.key-row .field-label { min-width: 150px; font-size: 13px; color: var(--ink-2); }
+.chip.ready .dot { background: var(--good, #2e7d32); }
+.chip.off .dot { background: var(--neutral); }
+.chip.fail .dot { background: var(--critical); }
+dialog label.inline { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
+.button-link { display: inline-block; padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; color: var(--ink); text-decoration: none; margin-right: auto; }

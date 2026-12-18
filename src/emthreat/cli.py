@@ -137,12 +137,231 @@ def build_import_parser():
         prog="emthreat import",
         description="Add a feed to the history the GUI analyses. Re-importing only adds new URLs, "
                     "so running this daily builds up trends.")
-    parser.add_argument('file', help="PhishTank JSON or CSV, or a text file with one URL per line.")
-    parser.add_argument('-i', '--input-type', dest='input_type', choices=["csv", "json", "txt"],
+    parser.add_argument('file', help="A feed file: PhishTank or URLhaus JSON/CSV, JSONL records "
+                                     "(as written by emthreat export), or one URL per line.")
+    parser.add_argument('-i', '--input-type', dest='input_type',
+                        choices=["csv", "json", "jsonl", "txt"],
                         default=None, help="File type (default: from the file name).")
     parser.add_argument('--source', default="phishtank", help="Name for this feed (default: phishtank).")
     parser.add_argument('--home', default=None, help="Same as for emthreat gui.")
     return parser
+
+
+def home_arg(parser):
+    parser.add_argument('--home', default=None,
+                        help="Folder for the history database, keys and stacks "
+                             "(default: $EMTHREAT_HOME or ~/.local/share/emthreat).")
+
+
+def resolve_home(value):
+    from .catalog import data_home
+    return data_home() if value is None else value
+
+
+def open_store(home):
+    from .store import Store
+    return Store(os.path.join(home, "history.db"))
+
+
+def build_ingest_parser():
+    from .feeds import BY_NAME
+    parser = argparse.ArgumentParser(
+        prog="emthreat ingest",
+        description="Fetch phishing feeds and add them to the history. With no --feed, every feed "
+                    "that is set up runs: free feeds always, keyed and paid feeds once their key "
+                    "is set (emthreat keys set FEED).")
+    parser.add_argument('--feed', action='append', choices=sorted(BY_NAME), default=None,
+                        help="Feed to fetch; repeat for several (default: all that are set up).")
+    parser.add_argument('--force', action='store_true',
+                        help="Fetch even if the feed's minimum interval has not passed.")
+    parser.add_argument('--resolve', action='store_true',
+                        help="Look up IP addresses in DNS for URLs whose feed gave none. Slow, "
+                             "and it contacts the attackers' DNS.")
+    home_arg(parser)
+    return parser
+
+
+def ingest_main(argv):
+    args = build_ingest_parser().parse_args(argv)
+    from .ingest import run_feeds
+    home = resolve_home(args.home)
+    store = open_store(home)
+    try:
+        results = run_feeds(store, home, names=args.feed, force=args.force, resolve=args.resolve)
+    finally:
+        store.close()
+    if not results:
+        print("No feeds are set up. See 'emthreat feeds'.")
+        return 1
+    failed = False
+    for r in results:
+        label = r["feed"] or r["title"].lower()
+        print(f"{label:<18} {r['status']:<9} {r['message']}")
+        failed = failed or r["status"] == "error"
+    return 1 if failed else 0
+
+
+def feeds_main(argv):
+    parser = argparse.ArgumentParser(prog="emthreat feeds",
+                                     description="List the feeds EmThreat can fetch and their setup.")
+    home_arg(parser)
+    args = parser.parse_args(argv)
+    from .ingest import feed_overview
+    home = resolve_home(args.home)
+    store = open_store(home)
+    try:
+        rows = feed_overview(store, home)
+    finally:
+        store.close()
+    for f in rows:
+        state = "ready" if f["configured"] else "needs " + ", ".join(f["missing"])
+        paid = " (paid)" if f["paid"] else ""
+        last = f["last_fetch"] or "never"
+        print(f"{f['name']:<18} {state:<28} stored {f['stored']:>7}  last fetch {last}{paid}")
+        if f["last_error"]:
+            print(f"{'':<18} last error: {f['last_error']}")
+    return 0
+
+
+def keys_main(argv):
+    from .feeds import BY_NAME
+    from .keys import KeyStore, env_name, mask
+    parser = argparse.ArgumentParser(
+        prog="emthreat keys",
+        description="Store feed keys in keys.toml in the home folder (owner-only permissions). "
+                    "Environment variables EMTHREAT_<FEED>_<FIELD> take precedence.")
+    sub = parser.add_subparsers(dest="action", required=True)
+    set_p = sub.add_parser("set", help="Set a feed's key(s); prompts without echoing.")
+    set_p.add_argument("feed", choices=sorted(BY_NAME) + ["ipinfo"])
+    set_p.add_argument("--field", default=None,
+                       help="Set only this field (default: prompt for each field).")
+    list_p = sub.add_parser("list", help="Show which keys are set (masked).")
+    rm_p = sub.add_parser("remove", help="Remove a feed's saved keys.")
+    rm_p.add_argument("feed")
+    for p in (set_p, list_p, rm_p):
+        home_arg(p)
+    args = parser.parse_args(argv)
+    home = resolve_home(args.home)
+    keys = KeyStore(home)
+
+    def fields_for(name):
+        if name == "ipinfo":
+            from .feeds import KeyField
+            return [KeyField("token", "IPinfo Lite token", help="Free from https://ipinfo.io/lite")]
+        return list(BY_NAME[name].fields)
+
+    if args.action == "list":
+        for name in sorted(BY_NAME) + ["ipinfo"]:
+            for f in fields_for(name):
+                where = keys.where(name, f.name)
+                if where:
+                    value = keys.get(name, f.name)
+                    shown = mask(value) if f.secret else value
+                    print(f"{name:<18} {f.name:<6} {shown}  ({'env ' + env_name(name, f.name) if where == 'env' else 'keys.toml'})")
+        return 0
+    if args.action == "remove":
+        keys.remove(args.feed)
+        print(f"Removed saved keys for {args.feed}.")
+        return 0
+
+    import getpass
+    fields = fields_for(args.feed)
+    if args.field:
+        fields = [f for f in fields if f.name == args.field]
+        if not fields:
+            print(f"emthreat: error: {args.feed} has no field {args.field!r}", file=sys.stderr)
+            return 2
+    values = {}
+    for f in fields:
+        hint = f" ({f.help})" if f.help else ""
+        optional = "" if f.required else " [optional, Enter to skip]"
+        prompt = f"{f.label}{optional}{hint}: "
+        value = getpass.getpass(prompt) if f.secret else input(prompt)
+        if value.strip():
+            values[f.name] = value.strip()
+    if not values:
+        print("Nothing entered; no changes.")
+        return 1
+    keys.set(args.feed, values)
+    print(f"Saved {', '.join(values)} for {args.feed} in {keys.path}.")
+    return 0
+
+
+def enrich_main(argv):
+    parser = argparse.ArgumentParser(
+        prog="emthreat enrich",
+        description="Fill missing ASN and country for URLs already in the history, from a local "
+                    "IPinfo Lite (or GeoLite2) database. Needs: pip install 'emthreat[enrich]'.")
+    parser.add_argument('--download', action='store_true',
+                        help="Download the free IPinfo Lite database first (token from "
+                             "'emthreat keys set ipinfo' or EMTHREAT_IPINFO_TOKEN).")
+    parser.add_argument('--resolve', action='store_true',
+                        help="Also look up missing IP addresses in DNS.")
+    home_arg(parser)
+    args = parser.parse_args(argv)
+    from .enrich import ATTRIBUTION, EnrichError, download_ipinfo
+    from .ingest import enrich_store
+    from .keys import KeyStore
+    home = resolve_home(args.home)
+    keys = KeyStore(home)
+    try:
+        if args.download:
+            token = keys.get("ipinfo", "token")
+            if not token:
+                print("emthreat: error: no IPinfo token. Run 'emthreat keys set ipinfo' first.",
+                      file=sys.stderr)
+                return 2
+            path = download_ipinfo(home, token)
+            print(f"Saved IPinfo Lite database to {path}. {ATTRIBUTION}.")
+        store = open_store(home)
+        try:
+            updated = enrich_store(store, home, resolve=args.resolve, keys=keys)
+        finally:
+            store.close()
+    except EnrichError as error:
+        print(f"emthreat: error: {error}", file=sys.stderr)
+        return 2
+    print(f"Added hosting details to {updated} URLs.")
+    return 0
+
+
+def export_main(argv):
+    from .records import THREAT_TYPES
+    parser = argparse.ArgumentParser(
+        prog="emthreat export",
+        description="Write the history as JSONL, one record per line with url, host, ip, asn, "
+                    "as_name, country, submitted_at, source and threat_type. The same format "
+                    "imports with 'emthreat import'.")
+    parser.add_argument('-o', '--output', default="-", help="File to write (default: stdout).")
+    parser.add_argument('--source', default=None, help="Only this feed.")
+    parser.add_argument('--threat', choices=THREAT_TYPES, default=None, help="Only this threat type.")
+    parser.add_argument('--since-days', type=positive_int, default=None,
+                        help="Only URLs submitted in the last N days.")
+    home_arg(parser)
+    args = parser.parse_args(argv)
+    from datetime import timedelta
+    from .records import utcnow
+    since = utcnow() - timedelta(days=args.since_days) if args.since_days else None
+    store = open_store(resolve_home(args.home))
+    try:
+        if args.output == "-":
+            count = store.export_jsonl(sys.stdout, since=since, source=args.source, threat=args.threat)
+        else:
+            with open(args.output, "w", encoding="utf-8") as fh:
+                count = store.export_jsonl(fh, since=since, source=args.source, threat=args.threat)
+    finally:
+        store.close()
+    print(f"Exported {count} records.", file=sys.stderr)
+    return 0
+
+
+SUBCOMMANDS = {
+    "ingest": ingest_main,
+    "feeds": feeds_main,
+    "keys": keys_main,
+    "enrich": enrich_main,
+    "export": export_main,
+}
 
 
 def gui_main(argv):
@@ -182,6 +401,8 @@ def main(argv=None):
         return gui_main(argv[1:])
     if argv and argv[0] == "import":
         return import_main(argv[1:])
+    if argv and argv[0] in SUBCOMMANDS:
+        return SUBCOMMANDS[argv[0]](argv[1:])
     args = build_parser().parse_args(argv)
 
     try:

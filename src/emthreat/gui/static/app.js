@@ -9,6 +9,7 @@ const app = {
   stackName: localStorage.getItem('emthreat.stack') || '',
   window: localStorage.getItem('emthreat.window') || '7',
   source: localStorage.getItem('emthreat.source') || '',
+  threat: localStorage.getItem('emthreat.threat') || '',
   sort: { software: { key: 'score', dir: -1 } },
 };
 
@@ -47,6 +48,7 @@ function s(tag, attrs, ...children) {
 function params(extra) {
   const p = new URLSearchParams({ window: app.window, ...(extra || {}) });
   if (app.source) p.set('source', app.source);
+  if (app.threat) p.set('threat', app.threat);
   return p.toString();
 }
 
@@ -211,11 +213,12 @@ function renderTop() {
   const srcSel = document.getElementById('source-select');
   srcSel.replaceChildren(h('option', { value: '' }, 'All'),
     ...st.sources.map((x) => h('option', { value: x, selected: x === app.source }, x)));
+  document.getElementById('threat-select').value = app.threat;
   const sm = st.summary;
   document.getElementById('summary').textContent = sm.urls
     ? `${num(sm.urls)} URLs on ${num(sm.domains)} domains, ${day(sm.first)} to ${day(sm.last)}. ` +
       `${Math.round((100 * sm.matched_urls) / sm.urls)}% mapped to software. Window: the ${sm.window_days} days up to ${day(sm.as_of)}.`
-    : 'No data yet. Import a PhishTank feed to begin.';
+    : 'No data yet. Open Feeds to fetch phishing feeds, or import a file.';
 }
 
 // ---------- views ----------
@@ -225,8 +228,8 @@ const view = document.getElementById('view');
 function emptyData() {
   return h('div', { class: 'empty' },
     h('p', {}, 'No phishing URLs imported yet.'),
-    h('p', {}, 'Download a feed from PhishTank (JSON or CSV) or use any list of URLs, then import it.'),
-    h('button', { onclick: () => openImport() }, 'Import feed'));
+    h('p', {}, 'Fetch free feeds such as OpenPhish and PhishStats now, add keys for PhishTank, URLhaus or paid feeds, or import a file you downloaded.'),
+    h('p', {}, h('button', { onclick: () => openFeeds() }, 'Open feeds'), ' ', h('button', { class: 'ghost', onclick: () => openImport() }, 'Import file')));
 }
 
 function softwareTable(rows, weeks, { stack, showFamily = true, compact = false } = {}) {
@@ -386,11 +389,20 @@ async function viewDetail(id) {
     h('div', { class: 'cols' },
       h('div', {}, h('h2', {}, 'Top domains'), simpleTable(['Domain', 'URLs'], d.top_domains.map((x) => [x.domain, x.urls]))),
       h('div', {}, h('h2', {}, 'Brands targeted'), d.targets.length ? simpleTable(['Target', 'URLs'], d.targets.map((x) => [x.target, x.urls])) : h('p', { class: 'muted' }, 'The feed did not include targets.'))),
+    h('div', { class: 'cols' },
+      h('div', {}, h('h2', {}, 'Hosting networks'), d.networks.length
+        ? simpleTable(['Network', 'Domains'], d.networks.map((x) => [`AS${x.asn}${x.as_name ? ' ' + x.as_name : ''}`, x.domains]))
+        : h('p', { class: 'muted' }, 'No ASN data yet. PhishTank and PhishStats include it; enrichment adds it for other feeds.')),
+      h('div', {}, h('h2', {}, 'Hosting countries'), d.countries.length
+        ? simpleTable(['Country', 'Domains'], d.countries.map((x) => [x.country, x.domains]))
+        : h('p', { class: 'muted' }, 'No country data yet.'))),
     h('h2', {}, 'Most recent URLs'),
     h('p', { class: 'muted' }, 'Defanged for safety. Copy gives the original URL.'),
     h('div', { class: 'table-wrap' }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, 'Submitted'), h('th', {}, 'URL'), h('th', {}, 'Target'), h('th', {}, ''))),
-      h('tbody', {}, d.samples.map((x) => h('tr', {}, h('td', {}, day(x.submitted_at)), h('td', { class: 'url mono' }, defang(x.url)), h('td', {}, x.target),
+      h('thead', {}, h('tr', {}, h('th', {}, 'Submitted'), h('th', {}, 'URL'), h('th', {}, 'IP'), h('th', {}, 'ASN'), h('th', {}, 'Country'), h('th', {}, 'Target'), h('th', {}, 'Feeds'), h('th', {}, ''))),
+      h('tbody', {}, d.samples.map((x) => h('tr', {}, h('td', {}, day(x.submitted_at)), h('td', { class: 'url mono' }, defang(x.url)),
+        h('td', { class: 'mono' }, x.ip || ''), h('td', { class: 'mono' }, x.asn ? 'AS' + x.asn : ''), h('td', {}, x.country || ''), h('td', {}, x.target),
+        h('td', { class: 'muted' }, (x.sources || []).join(', ')),
         h('td', {}, h('button', { class: 'ghost small', onclick: (e) => copy(x.url, e.target) }, 'Copy'))))))));
 }
 
@@ -443,6 +455,96 @@ document.getElementById('import-submit').addEventListener('click', async (e) => 
     out.textContent = `Read ${num(r.read)} URLs, ${num(r.added)} new. ${num(r.total)} URLs in history.`;
     await loadState(); route();
   } catch (err) { out.className = 'error'; out.textContent = err.message; }
+});
+
+// Feeds: status, keys (write-only) and fetching.
+
+function ago(iso) {
+  if (!iso) return 'never';
+  const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (mins < 60) return `${Math.max(mins, 1)} min ago`;
+  if (mins < 48 * 60) return `${Math.round(mins / 60)} h ago`;
+  return `${Math.round(mins / 1440)} days ago`;
+}
+
+function feedCard(f) {
+  const state = f.configured ? (f.last_error ? ['fail', 'Error'] : ['ready', 'Ready']) : ['off', 'Needs key'];
+  const inputs = {};
+  const rows = f.fields.map((field) => {
+    const input = h('input', {
+      type: field.secret ? 'password' : 'text', autocomplete: 'off',
+      placeholder: field.set ? (field.set === 'env' ? 'Set by environment variable' : 'Saved (enter a new value to replace)') : (field.required ? 'Required' : 'Optional'),
+    });
+    inputs[field.name] = input;
+    return h('div', { class: 'key-row' }, h('span', { class: 'field-label', title: field.help }, field.label), input);
+  });
+  const msg = h('p', { class: 'muted' });
+  const save = h('button', { type: 'button', class: 'small', onclick: async () => {
+    const body = {};
+    for (const [name, input] of Object.entries(inputs)) if (input.value.trim()) body[name] = input.value.trim();
+    if (!Object.keys(body).length) { msg.textContent = 'Enter a value first.'; return; }
+    try {
+      const r = await api('/api/keys/' + encodeURIComponent(f.name), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      renderFeeds(r.feeds, `Saved key for ${f.title}.`);
+    } catch (err) { msg.className = 'error'; msg.textContent = err.message; }
+  } }, 'Save key');
+  const forget = f.fields.some((x) => x.set === 'file')
+    ? h('button', { type: 'button', class: 'small ghost', onclick: async () => {
+      const r = await api('/api/keys/' + encodeURIComponent(f.name), { method: 'DELETE' });
+      renderFeeds(r.feeds, `Removed saved key for ${f.title}.`);
+    } }, 'Remove key') : null;
+  const fetchBtn = h('button', { type: 'button', class: 'small', disabled: !f.configured, onclick: () => runIngest([f.name]) }, 'Fetch now');
+  return h('div', { class: 'feed' },
+    h('div', { class: 'feed-head' },
+      h('h3', {}, f.title), h('span', { class: `chip ${state[0]}` }, h('span', { class: 'dot' }), state[1]),
+      f.paid ? h('span', { class: 'chip kind' }, 'Paid') : null,
+      f.threat_type === 'malware_download' ? h('span', { class: 'chip kind' }, 'Malware URLs') : null,
+      h('span', { class: 'spacer' }), fetchBtn),
+    h('p', { class: 'muted' }, f.description, ' ', safeHref(f.homepage) ? h('a', { href: f.homepage, target: '_blank', rel: 'noopener noreferrer' }, 'About') : null),
+    h('p', { class: 'muted' }, `${num(f.stored)} URLs stored · last fetch ${ago(f.last_fetch)}` + (f.last_added != null && f.last_fetch ? ` (${num(f.last_added)} new)` : '') + ` · at most every ${f.min_interval_minutes >= 60 ? (f.min_interval_minutes / 60) + ' h' : f.min_interval_minutes + ' min'}`),
+    f.last_error ? h('p', { class: 'error' }, f.last_error) : null,
+    rows.length ? h('details', { open: !f.configured && f.fields.some((x) => x.required) ? true : null }, h('summary', {}, f.fields.some((x) => x.secret) ? 'Key' : 'Settings'), rows, h('div', { class: 'key-row' }, save, forget), msg) : null);
+}
+
+function renderFeeds(feeds, message) {
+  document.getElementById('feeds-list').replaceChildren(...feeds.map(feedCard));
+  if (message !== undefined) {
+    const out = document.getElementById('feeds-result');
+    out.className = 'muted'; out.textContent = message;
+  }
+}
+
+async function openFeeds() {
+  document.getElementById('feeds-result').textContent = '';
+  document.getElementById('feeds-dialog').showModal();
+  try { renderFeeds((await api('/api/feeds')).feeds); } catch (err) { renderFeeds([], err.message); }
+}
+
+async function runIngest(feeds) {
+  const out = document.getElementById('feeds-result');
+  const buttons = document.querySelectorAll('#feeds-dialog button');
+  buttons.forEach((b) => { b.dataset.wasDisabled = b.disabled; b.disabled = true; });
+  out.className = 'muted'; out.textContent = 'Fetching… large feeds can take a minute.';
+  try {
+    const r = await api('/api/ingest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      feeds, force: document.getElementById('feeds-force').checked, resolve: document.getElementById('feeds-resolve').checked }) });
+    renderFeeds(r.feeds);
+    out.replaceChildren(...r.results.map((x) => h('div', { class: x.status === 'error' ? 'error' : 'muted' }, `${x.title}: ${x.status === 'ok' ? '' : x.status + '. '}${x.message}`)),
+      h('div', {}, `${num(r.total)} URLs in history.`));
+    await loadState(); route();
+  } catch (err) { out.className = 'error'; out.textContent = err.message; }
+  finally { document.querySelectorAll('#feeds-dialog button').forEach((b) => { b.disabled = b.dataset.wasDisabled === 'true'; }); }
+}
+
+document.getElementById('feeds-fetch-all').addEventListener('click', () => runIngest([]));
+document.getElementById('ipinfo-save').addEventListener('click', async () => {
+  const input = document.getElementById('ipinfo-token');
+  if (!input.value.trim()) return;
+  try {
+    const r = await api('/api/keys/ipinfo', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: input.value.trim() }) });
+    input.value = '';
+    renderFeeds(r.feeds, 'Saved IPinfo token. Run emthreat enrich --download to fetch the database.');
+  } catch (err) { document.getElementById('feeds-result').textContent = err.message; }
 });
 
 function openStackEditor(stack) {
@@ -556,6 +658,7 @@ document.getElementById('label-save').addEventListener('click', async (e) => {
 // ---------- top bar ----------
 
 document.getElementById('import-button').addEventListener('click', openImport);
+document.getElementById('feeds-button').addEventListener('click', openFeeds);
 document.getElementById('edit-stack').addEventListener('click', () => openStackEditor(currentStack()));
 document.getElementById('stack-select').addEventListener('change', (e) => {
   if (e.target.value === '__new__') { e.target.value = app.stackName; openStackEditor(null); return; }
@@ -563,6 +666,10 @@ document.getElementById('stack-select').addEventListener('change', (e) => {
 });
 document.getElementById('window-select').addEventListener('change', async (e) => {
   app.window = e.target.value; localStorage.setItem('emthreat.window', app.window);
+  await loadState(); route();
+});
+document.getElementById('threat-select').addEventListener('change', async (e) => {
+  app.threat = e.target.value; localStorage.setItem('emthreat.threat', app.threat);
   await loadState(); route();
 });
 document.getElementById('source-select').addEventListener('change', async (e) => {

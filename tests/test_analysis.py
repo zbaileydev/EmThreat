@@ -47,7 +47,7 @@ class StoreTests(unittest.TestCase):
     def test_filters(self):
         records = list(read_records(json.dumps([
             {"url": "http://a.ex/1/", "submission_time": "2026-01-01T00:00:00Z"}]), "json", NOW))
-        self.assertEqual(records[0]["submitted_at"].year, 2026)
+        self.assertEqual(records[0].submitted_at.year, 2026)
         self.store.import_text("http://a.ex/p/q\n", "txt", now=ago(30))
         self.store.import_text("http://b.ex/p/q\n", "txt", now=ago(1))
         self.assertEqual(len(self.store.observations(since=ago(7))), 1)

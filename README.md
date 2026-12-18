@@ -1,13 +1,21 @@
 ![EmThreat Logo](https://imgur.com/Hv703W4.png)
 
-# About EmThreat 1.5
-Threat Intelligence tool utilizing a CLI interface to detect emerging threats by analyzing reports from PhishTank. Download the dataset at [PhishTank's website.](https://www.phishtank.com/developer_info.php)
+# About EmThreat 1.6
+Threat Intelligence tool utilizing a CLI interface to detect emerging threats by analyzing reports from phishing feeds: PhishTank, URLhaus, OpenPhish, PhishStats, and paid feeds such as OpenPhish Premium and urlscan Pro. `emthreat ingest` fetches them directly; files downloaded by hand can be imported too.
 
 The goal of this tool is to quickly analyze the most common paths of phishing websites, which can be used to classify recently vulnerable software and provide immediate warning to security teams before wide-scale attacks are reported.
 
 This is built off of the amazing research done by [UAB's Center for Cyber Security][(https://www.uab.edu/cas/thecenter/images/Documents/Identifying-Vulnerable-Websites-by-Analysis-of-Common-Strings-in-Phishing-URLs.pdf](https://web.archive.org/web/20170810082219if_/http://www.uab.edu/cas/thecenter/images/Documents/Identifying-Vulnerable-Websites-by-Analysis-of-Common-Strings-in-Phishing-URLs.pdf))
 
 ## Updates
+
+### 1.6
+- Multi-feed ingestion. `emthreat ingest` (or Feeds in the GUI) fetches PhishTank, URLhaus, OpenPhish Community and PhishStats, plus OpenPhish Premium and urlscan Pro with your own key. Each feed is fetched no more often than its update cycle, and raw downloads are kept for auditing.
+- Every URL keeps its host, IP, ASN, AS name, country, submission time, feed and threat type (phishing or malware download). The same URL from several feeds is counted once and lists every feed that reported it.
+- Missing ASN and country are filled from a local IPinfo Lite database (`emthreat enrich`), with optional DNS lookups for feeds that give only URLs.
+- Software detail shows hosting networks and countries; the GUI can filter by threat type.
+- JSONL import and export (`emthreat export`): one record per line, the format other datasets can be converted to.
+- Keys are stored per user in `keys.toml` (owner-only) or environment variables, never shown again in the GUI.
 
 ### 1.5
 - Pattern counting rebuilt. Instead of running longest-common-substring on pairs of URLs inside 20 blocks, EmThreat counts directory patterns across the whole dataset in one pass. Each pattern is reported once, with the number of distinct URLs and distinct domains it appears on, and results no longer depend on input order or block boundaries.
@@ -76,6 +84,39 @@ wp-content/plugins/kit/secure/  segment       3        3
 
 Run the tests with `pip install -e ".[dev]"` and then `pytest`.
 
+## Feeds
+
+```
+emthreat feeds                    # what is set up, what was fetched, last errors
+emthreat keys set phishtank       # prompts for the key without echoing it
+emthreat keys set urlhaus         # free abuse.ch Auth-Key from https://auth.abuse.ch/
+emthreat ingest                   # fetch every feed that is set up
+emthreat ingest --feed openphish  # just one feed (repeat --feed for several)
+```
+
+| Feed | Key | Gives | Fetched at most every |
+| --- | --- | --- | --- |
+| `phishtank` | Application key (optional, but needed for regular downloads; sign-ups are closed) | URL, submission time, brand, IP, ASN (country when included) | 1 h |
+| `urlhaus` | Free abuse.ch Auth-Key | URL, time added, threat type (malware download) | 5 min |
+| `openphish` | None | URL only; EmThreat records when it first saw it | 1 h (feed updates every 12 h) |
+| `phishstats` | Optional free key (raises the daily quota) | URL, time, IP, ASN, country | 90 min |
+| `openphish_premium` | Paid: your personal feed URL (and login, if any) | URL, brand, IP, ASN, country | 5 min |
+| `urlscan` | Paid: urlscan Pro API key | URL, time, IP, ASN, country, brand | 10 min |
+
+Keys are read from `EMTHREAT_<FEED>_<FIELD>` environment variables first (for example `EMTHREAT_PHISHTANK_KEY`, `EMTHREAT_URLSCAN_KEY`), then from `keys.toml` in the EmThreat home folder, which `emthreat keys set` and the GUI write with owner-only permissions. Every feed also takes a `url` setting that replaces its default endpoint. `--force` fetches even when a feed was fetched recently. Feeds that need a key are skipped, with a note, until it is set.
+
+Paid feed formats are taken from the providers' public documentation and have not been tested against live subscriptions; if one does not parse, the raw download is kept in `raw/<feed>/` in the home folder.
+
+**IP, ASN and country.** Feed values are kept as given. For the rest, install `pip install '.[enrich]'`, save a free [IPinfo Lite](https://ipinfo.io/lite) token with `emthreat keys set ipinfo`, and run `emthreat enrich --download`. New ingests are enriched automatically, and `emthreat enrich` backfills URLs already stored. MaxMind GeoLite2 `GeoLite2-ASN.mmdb` and `GeoLite2-Country.mmdb` files in the home folder work too. `--resolve` looks up IPs in DNS for URL-only feeds; it is off by default because it is slow and contacts the attackers' DNS. IP address data is powered by IPinfo.
+
+**JSONL.** `emthreat export -o records.jsonl` writes one record per line:
+
+```json
+{"url": "http://bad.example/wp-content/plugins/x/login.php", "host": "bad.example", "ip": "203.0.113.7", "asn": 64500, "as_name": null, "country": "US", "submitted_at": "2026-12-17T08:00:00+00:00", "time_source": "feed", "source": "phishtank", "source_id": "9001", "threat_type": "phishing", "target": "PayPal", "provenance": {"asn": "phishtank", "country": "phishtank", "ip": "phishtank"}}
+```
+
+`emthreat import records.jsonl` reads it back, and any other dataset imports once it is reduced to at least a `url` field (common alternatives such as `ip_address`, `countrycode`, `date` and `brand` are recognised). `time_source` is `import` when the feed gave no time and EmThreat used the time it first saw the URL.
+
 ## Investigation GUI
 
 `emthreat gui` opens a local web app (on 127.0.0.1 only) that does the paper's manual step for you: it maps every recurring phishing path to the software it indicates, and ranks what is rising for the software you run.
@@ -86,6 +127,7 @@ emthreat import verified_online.json  # add a PhishTank feed to the local histor
 emthreat gui                          # opens http://127.0.0.1:8765/
 ```
 
+- **Feeds.** Shows every feed, whether its key is set, when it was last fetched and any error. Save keys (they are never shown again), fetch one feed or all of them, and export the history as JSONL.
 - **History.** Imports go into a SQLite file in `~/.local/share/emthreat` (or `$EMTHREAT_HOME`, or `--home`). Re-importing a newer feed only adds new URLs, so importing daily builds the history that trends need. Feeds can also be imported from the GUI.
 - **My stack.** Pick the platforms and plugins you run. They are ranked by how many distinct domains used them in the last 7, 14 or 30 days against the weekly average of the 8 weeks before. *New* means first seen in the window; *Emerging* means at least 3 domains and at least twice the earlier average. Picking a platform includes all of its plugins, even ones never seen before. A second table shows what is rising outside your stack.
 - **Software.** Everything seen in the data, with weekly sparklines and CSV export.
@@ -125,12 +167,14 @@ patterns.py parses URLs into domain and directories and counts shared path patte
 
 dataset_utility.py has code for interacting with JSON and XLS files.
 
-fetch.py holds functions for interacting with PhishTank and pulling data from local files.
+fetch.py reads local files for the classic CLI.
+
+records.py defines `UrlRecord`, the one shape every feed is turned into. feeds/ holds the feed adapters (`builtin.py`) and the file readers shared by imports (`formats.py`); to add a feed, subclass `Feed` in `feeds/base.py` and list it in `feeds/__init__.py`. ingest.py runs feeds (fetch, cache, parse, enrich, store), enrich.py does the IP database and DNS lookups, and keys.py stores credentials.
 
 urlgraph.py builds the Graph.
 
 known_paths.py has the CLI's older software matching (`-s`); the catalog replaces it.
 
-catalog/ loads the fingerprint catalog and matches directory paths to software. store.py keeps imported feeds in SQLite. analysis.py computes per-software counts, weekly trends and unmapped paths. gui/ is the FastAPI server and the static page (plain HTML, CSS and JS, no build step).
+catalog/ loads the fingerprint catalog and matches directory paths to software. store.py keeps imported feeds in SQLite, with host, IP, ASN, country and threat type per URL, and exports JSONL. analysis.py computes per-software counts, weekly trends and unmapped paths. gui/ is the FastAPI server and the static page (plain HTML, CSS and JS, no build step).
 
 tests/ holds the pytest tests. tests/sample_urls.txt is the fixed URL sample the pattern tests run against.

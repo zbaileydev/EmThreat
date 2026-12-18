@@ -9,6 +9,10 @@ from pathlib import Path
 
 from ..analysis import CHART_WEEKS, WINDOW_DAYS, Analysis
 from ..catalog import KINDS, Catalog, CatalogError, add_user_label, data_home, _toml_str
+from ..feeds import BY_NAME
+from ..ingest import feed_overview, run_feeds
+from ..keys import KeyStore
+from ..records import THREAT_TYPES
 from ..store import FORMATS, Store, decode_bytes, guess_format
 
 try:
@@ -18,7 +22,7 @@ except ModuleNotFoundError:  # pragma: no cover
 
 try:
     from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
-    from fastapi.responses import FileResponse
+    from fastapi.responses import FileResponse, StreamingResponse
     from fastapi.staticfiles import StaticFiles
 except ImportError as error:  # pragma: no cover
     raise ImportError("The GUI needs extra packages: pip install 'emthreat[gui]'") from error
@@ -33,6 +37,8 @@ class State:
     def __init__(self, home=None):
         self.home = Path(home) if home else data_home()
         self.store = Store(self.home / "history.db")
+        self.keys = KeyStore(self.home)
+        self.ingest_lock = threading.Lock()
         self.user_catalog = self.home / "user_catalog.toml"
         self.stacks_file = self.home / "stacks.toml"
         self.lock = threading.Lock()
@@ -48,14 +54,17 @@ class State:
             self._cache.clear()
         return self._catalog
 
-    def analysis(self, source=None, window=WINDOW_DAYS):
+    def analysis(self, source=None, window=WINDOW_DAYS, threat=None):
+        if threat and threat not in THREAT_TYPES:
+            raise HTTPException(400, f"threat must be one of {THREAT_TYPES}")
         with self.lock:
             catalog = self.catalog()
-            key = (self.store.version(), self._catalog_key, source or "", window)
+            key = (self.store.version(), self._catalog_key, source or "", window, threat or "")
             if key not in self._cache:
                 self._cache.clear()
-                self._cache[key] = Analysis(self.store.observations(source=source or None),
-                                            catalog, window_days=window)
+                records = self.store.records(source=source or None, threat=threat or None,
+                                             merge=True)
+                self._cache[key] = Analysis(records, catalog, window_days=window)
             return self._cache[key]
 
     # ---- stacks --------------------------------------------------------
@@ -86,8 +95,8 @@ def create_app(home=None):
     app.state.emthreat = state
 
     @app.get("/api/state")
-    def get_state(source: str = "", window: int = WINDOW_DAYS):
-        analysis = state.analysis(source, window)
+    def get_state(source: str = "", window: int = WINDOW_DAYS, threat: str = ""):
+        analysis = state.analysis(source, window, threat)
         catalog = state.catalog()
         families = sorted((s.as_dict() for s in catalog.software.values()),
                           key=lambda s: (s["kind"] in ("noise", "kit"), s["family"],
@@ -98,29 +107,30 @@ def create_app(home=None):
             "stacks": state.stacks(),
             "catalog": families,
             "kinds": list(KINDS),
+            "threats": list(THREAT_TYPES),
             "home": str(state.home),
         }
 
     @app.get("/api/software")
-    def list_software(source: str = "", window: int = WINDOW_DAYS,
+    def list_software(source: str = "", window: int = WINDOW_DAYS, threat: str = "",
                       weeks: int = CHART_WEEKS, hidden: bool = False):
-        analysis = state.analysis(source, window)
+        analysis = state.analysis(source, window, threat)
         return {"weeks": [w.isoformat() for w in analysis.weeks(weeks)],
                 "software": analysis.software_rows(include_hidden=hidden, chart_weeks=weeks)}
 
     @app.get("/api/software/{software_id:path}")
     def software_detail(software_id: str, source: str = "", window: int = WINDOW_DAYS,
-                        weeks: int = CHART_WEEKS):
-        analysis = state.analysis(source, window)
+                        threat: str = "", weeks: int = CHART_WEEKS):
+        analysis = state.analysis(source, window, threat)
         detail = analysis.detail(software_id, chart_weeks=weeks)
         if detail is None:
             raise HTTPException(404, f"{software_id} was not seen in the data")
         return detail
 
     @app.get("/api/unmapped")
-    def unmapped(source: str = "", window: int = WINDOW_DAYS, min_domains: int = 2,
-                 min_urls: int = 2):
-        analysis = state.analysis(source, window)
+    def unmapped(source: str = "", window: int = WINDOW_DAYS, threat: str = "",
+                 min_domains: int = 2, min_urls: int = 2):
+        analysis = state.analysis(source, window, threat)
         return {"patterns": analysis.unmapped(min_urls=max(1, min_urls),
                                               min_domains=max(1, min_domains))}
 
@@ -139,6 +149,57 @@ def create_app(home=None):
         except (ValueError, OSError, EOFError) as error:
             raise HTTPException(400, f"could not read the file as {fmt}: {error}")
         return {"read": read, "added": added, "total": state.store.count()}
+
+    # ---- feeds -----------------------------------------------------------
+    # Keys are write-only through the API: responses show only where a value
+    # is set ("env" or "file"), never the value.
+
+    @app.get("/api/feeds")
+    def list_feeds():
+        return {"feeds": feed_overview(state.store, state.home, state.keys)}
+
+    @app.put("/api/keys/{feed}")
+    def put_keys(feed: str, body: dict = Body(...)):
+        if feed not in BY_NAME and feed != "ipinfo":
+            raise HTTPException(404, f"unknown feed {feed}")
+        allowed = {"token"} if feed == "ipinfo" else {f.name for f in BY_NAME[feed].fields}
+        values = {k: str(v) for k, v in body.items() if k in allowed}
+        if not values:
+            raise HTTPException(400, f"expected one of: {', '.join(sorted(allowed))}")
+        try:
+            state.keys.set(feed, values)
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+        return {"feeds": feed_overview(state.store, state.home, state.keys)}
+
+    @app.delete("/api/keys/{feed}")
+    def delete_keys(feed: str):
+        state.keys.remove(feed)
+        return {"feeds": feed_overview(state.store, state.home, state.keys)}
+
+    @app.post("/api/ingest")
+    def ingest(body: dict = Body(default={})):
+        names = [str(n) for n in body.get("feeds") or []]
+        unknown = [n for n in names if n not in BY_NAME]
+        if unknown:
+            raise HTTPException(400, f"unknown feed(s): {', '.join(unknown)}")
+        if not state.ingest_lock.acquire(blocking=False):
+            raise HTTPException(409, "a fetch is already running")
+        try:
+            results = run_feeds(state.store, state.home, names=names or None,
+                                force=bool(body.get("force")), resolve=bool(body.get("resolve")),
+                                keys=state.keys)
+        finally:
+            state.ingest_lock.release()
+        return {"results": results, "total": state.store.count(),
+                "feeds": feed_overview(state.store, state.home, state.keys)}
+
+    @app.get("/api/export.jsonl")
+    def export(source: str = "", threat: str = ""):
+        records = state.store.records(source=source or None, threat=threat or None)
+        lines = (r.to_json() + "\n" for r in records)
+        return StreamingResponse(lines, media_type="application/x-ndjson", headers={
+            "Content-Disposition": 'attachment; filename="emthreat-records.jsonl"'})
 
     @app.put("/api/stacks/{name}")
     def put_stack(name: str, body: dict = Body(...)):
