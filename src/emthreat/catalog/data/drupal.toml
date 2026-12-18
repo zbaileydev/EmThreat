@@ -1,0 +1,21 @@
+id = "drupal"
+name = "Drupal"
+kind = "cms"
+platform = "php"
+
+[[fingerprint]]
+path = "sites/default/files/"
+confidence = "high"
+
+[[fingerprint]]
+path = "sites/all/modules/{name}/"
+confidence = "high"
+child = "drupal:module-{name}"
+
+[[fingerprint]]
+path = "sites/all/themes/"
+confidence = "high"
+
+[[fingerprint]]
+path = "core/misc/"
+confidence = "low"

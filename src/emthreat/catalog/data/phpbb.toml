@@ -1,0 +1,21 @@
+id = "phpbb"
+name = "phpBB"
+kind = "forum"
+platform = "php"
+description = "Bulletin board software. 128 phpBB remote file inclusion attempts were in the mass RFI tool studied by UAB."
+
+[[fingerprint]]
+path = "phpbb/"
+confidence = "high"
+
+[[fingerprint]]
+path = "phpbb2/"
+confidence = "high"
+
+[[fingerprint]]
+path = "phpbb3/"
+confidence = "high"
+
+[[fingerprint]]
+path = "forum/includes/"
+confidence = "low"

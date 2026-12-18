@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EmThreat</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="#/stack">EmThreat</a>
+  <nav>
+    <a href="#/stack" data-nav="stack">My stack</a>
+    <a href="#/software" data-nav="software">Software</a>
+    <a href="#/unmapped" data-nav="unmapped">Unmapped paths</a>
+  </nav>
+  <div class="controls">
+    <label>Stack <select id="stack-select"></select></label>
+    <button id="edit-stack" type="button" class="ghost">Edit</button>
+    <label>Window <select id="window-select">
+      <option value="7">7 days</option>
+      <option value="14">14 days</option>
+      <option value="30">30 days</option>
+    </select></label>
+    <label>Source <select id="source-select"><option value="">All</option></select></label>
+    <button id="import-button" type="button">Import feed</button>
+  </div>
+</header>
+<div id="summary" class="summary"></div>
+<main id="view" aria-live="polite"></main>
+
+<dialog id="import-dialog">
+  <form method="dialog" id="import-form">
+    <h2>Import a feed</h2>
+    <p class="muted">PhishTank JSON or CSV, or a plain list of URLs (one per line). Re-importing a newer feed only adds URLs not seen before, so importing daily builds up the history that trends need.</p>
+    <label>File <input type="file" name="file" required></label>
+    <label>Format <select name="format">
+      <option value="">From file name</option>
+      <option value="json">JSON</option><option value="csv">CSV</option><option value="txt">Text, one URL per line</option>
+    </select></label>
+    <label>Source name <input name="source" value="phishtank"></label>
+    <p id="import-result" class="muted"></p>
+    <div class="actions"><button value="cancel" formnovalidate class="ghost">Close</button><button id="import-submit" value="default">Import</button></div>
+  </form>
+</dialog>
+
+<dialog id="stack-dialog">
+  <form method="dialog" id="stack-form">
+    <h2>Edit stack</h2>
+    <label>Name <input name="name" required></label>
+    <p class="muted">Pick the software you run. A platform includes all of its plugins, themes and components, including ones EmThreat has not seen before.</p>
+    <input id="stack-filter" type="search" placeholder="Filter software">
+    <div id="stack-options" class="stack-options"></div>
+    <div class="actions">
+      <button id="stack-delete" type="button" class="ghost danger">Delete stack</button>
+      <button value="cancel" formnovalidate class="ghost">Cancel</button>
+      <button id="stack-save" value="default">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="label-dialog">
+  <form method="dialog" id="label-form">
+    <h2>Label a path</h2>
+    <p>Path <code id="label-pattern"></code></p>
+    <fieldset>
+      <label><input type="radio" name="mode" value="existing" checked> Existing software</label>
+      <select name="software_id" id="label-existing"></select>
+      <label><input type="radio" name="mode" value="new"> New software</label>
+      <div class="grid2">
+        <label>Name <input name="name" placeholder="e.g. Acme Portal"></label>
+        <label>Kind <select name="kind" id="label-kind"></select></label>
+      </div>
+    </fieldset>
+    <label>Confidence <select name="confidence">
+      <option value="high">High: this path is unique to the software</option>
+      <option value="low">Low: shared path, count only with a high-confidence hit on the same domain</option>
+    </select></label>
+    <label>Note <input name="note" placeholder="Optional, e.g. advisory link"></label>
+    <p class="muted">Saved to your user catalog; every matching URL is mapped automatically from now on.</p>
+    <p id="label-error" class="error"></p>
+    <div class="actions"><button value="cancel" formnovalidate class="ghost">Cancel</button><button id="label-save" value="default">Save label</button></div>
+  </form>
+</dialog>
+
+<div id="tooltip" class="tooltip" role="status" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,195 @@
+'''
+The EmThreat GUI: a local web app served on 127.0.0.1.
+
+Start it with ``emthreat gui``. The JSON API under /api is what the page in
+``static/`` uses; it can also be scripted.
+'''
+import threading
+from pathlib import Path
+
+from ..analysis import CHART_WEEKS, WINDOW_DAYS, Analysis
+from ..catalog import KINDS, Catalog, CatalogError, add_user_label, data_home, _toml_str
+from ..store import FORMATS, Store, decode_bytes, guess_format
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover
+    import tomli as tomllib
+
+try:
+    from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
+    from fastapi.responses import FileResponse
+    from fastapi.staticfiles import StaticFiles
+except ImportError as error:  # pragma: no cover
+    raise ImportError("The GUI needs extra packages: pip install 'emthreat[gui]'") from error
+
+STATIC = Path(__file__).parent / "static"
+MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+
+
+class State:
+    '''Holds the store, the catalog and a cache of the last analyses.'''
+
+    def __init__(self, home=None):
+        self.home = Path(home) if home else data_home()
+        self.store = Store(self.home / "history.db")
+        self.user_catalog = self.home / "user_catalog.toml"
+        self.stacks_file = self.home / "stacks.toml"
+        self.lock = threading.Lock()
+        self._catalog = None
+        self._catalog_key = None
+        self._cache = {}
+
+    def catalog(self):
+        key = self.user_catalog.stat().st_mtime_ns if self.user_catalog.exists() else None
+        if self._catalog is None or key != self._catalog_key:
+            self._catalog = Catalog.load(user_file=self.user_catalog)
+            self._catalog_key = key
+            self._cache.clear()
+        return self._catalog
+
+    def analysis(self, source=None, window=WINDOW_DAYS):
+        with self.lock:
+            catalog = self.catalog()
+            key = (self.store.version(), self._catalog_key, source or "", window)
+            if key not in self._cache:
+                self._cache.clear()
+                self._cache[key] = Analysis(self.store.observations(source=source or None),
+                                            catalog, window_days=window)
+            return self._cache[key]
+
+    # ---- stacks --------------------------------------------------------
+
+    def stacks(self):
+        if not self.stacks_file.exists():
+            return []
+        with open(self.stacks_file, "rb") as fh:
+            data = tomllib.load(fh)
+        return [{"name": s["name"], "software": list(s.get("software", []))}
+                for s in data.get("stack", []) if s.get("name")]
+
+    def save_stacks(self, stacks):
+        lines = ["# EmThreat stacks: the software each analyst wants trends for."]
+        for stack in stacks:
+            items = ", ".join(_toml_str(s) for s in stack["software"])
+            lines += ["", "[[stack]]", f"name = {_toml_str(stack['name'])}",
+                      f"software = [{items}]"]
+        self.home.mkdir(parents=True, exist_ok=True)
+        tmp = self.stacks_file.with_suffix(".tmp")
+        tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        tmp.replace(self.stacks_file)
+
+
+def create_app(home=None):
+    state = State(home)
+    app = FastAPI(title="EmThreat", docs_url="/api/docs", redoc_url=None)
+    app.state.emthreat = state
+
+    @app.get("/api/state")
+    def get_state(source: str = "", window: int = WINDOW_DAYS):
+        analysis = state.analysis(source, window)
+        catalog = state.catalog()
+        families = sorted((s.as_dict() for s in catalog.software.values()),
+                          key=lambda s: (s["kind"] in ("noise", "kit"), s["family"],
+                                         s["parent"] != "", s["name"].lower()))
+        return {
+            "summary": analysis.summary(),
+            "sources": state.store.sources(),
+            "stacks": state.stacks(),
+            "catalog": families,
+            "kinds": list(KINDS),
+            "home": str(state.home),
+        }
+
+    @app.get("/api/software")
+    def list_software(source: str = "", window: int = WINDOW_DAYS,
+                      weeks: int = CHART_WEEKS, hidden: bool = False):
+        analysis = state.analysis(source, window)
+        return {"weeks": [w.isoformat() for w in analysis.weeks(weeks)],
+                "software": analysis.software_rows(include_hidden=hidden, chart_weeks=weeks)}
+
+    @app.get("/api/software/{software_id:path}")
+    def software_detail(software_id: str, source: str = "", window: int = WINDOW_DAYS,
+                        weeks: int = CHART_WEEKS):
+        analysis = state.analysis(source, window)
+        detail = analysis.detail(software_id, chart_weeks=weeks)
+        if detail is None:
+            raise HTTPException(404, f"{software_id} was not seen in the data")
+        return detail
+
+    @app.get("/api/unmapped")
+    def unmapped(source: str = "", window: int = WINDOW_DAYS, min_domains: int = 2,
+                 min_urls: int = 2):
+        analysis = state.analysis(source, window)
+        return {"patterns": analysis.unmapped(min_urls=max(1, min_urls),
+                                              min_domains=max(1, min_domains))}
+
+    @app.post("/api/import")
+    async def import_feed(file: UploadFile = File(...), format: str = Form(""),
+                          source: str = Form("phishtank")):
+        fmt = format or guess_format(file.filename or "")
+        if fmt not in FORMATS:
+            raise HTTPException(400, f"format must be one of {FORMATS}")
+        raw = await file.read(MAX_UPLOAD_BYTES + 1)
+        if len(raw) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, "file is larger than 200 MB")
+        try:
+            text = decode_bytes(raw)
+            read, added = state.store.import_text(text, fmt, source=source.strip() or "phishtank")
+        except (ValueError, OSError, EOFError) as error:
+            raise HTTPException(400, f"could not read the file as {fmt}: {error}")
+        return {"read": read, "added": added, "total": state.store.count()}
+
+    @app.put("/api/stacks/{name}")
+    def put_stack(name: str, body: dict = Body(...)):
+        software = [str(s) for s in body.get("software", [])]
+        new_name = str(body.get("name") or name).strip()
+        if not new_name:
+            raise HTTPException(400, "stack name is empty")
+        stacks = [s for s in state.stacks() if s["name"] not in (name, new_name)]
+        stacks.append({"name": new_name, "software": software})
+        state.save_stacks(stacks)
+        return {"stacks": state.stacks()}
+
+    @app.delete("/api/stacks/{name}")
+    def delete_stack(name: str):
+        state.save_stacks([s for s in state.stacks() if s["name"] != name])
+        return {"stacks": state.stacks()}
+
+    @app.post("/api/labels")
+    def add_label(body: dict = Body(...)):
+        pattern = str(body.get("pattern", ""))
+        software_id = str(body.get("software_id", "")).strip()
+        name = (body.get("name") or "").strip() or None
+        kind = (body.get("kind") or "").strip() or None
+        catalog = state.catalog()
+        family = software_id.split(":", 1)[0]
+        if family not in catalog.software and not (name and kind):
+            raise HTTPException(400, "a new software needs a name and a kind")
+        try:
+            saved = add_user_label(state.user_catalog, family, pattern,
+                                   name=None if family in catalog.software else name,
+                                   kind=None if family in catalog.software else kind,
+                                   confidence=body.get("confidence") or "high",
+                                   note=str(body.get("note") or ""))
+            state.catalog()      # reload now so a broken file is reported here
+        except CatalogError as error:
+            raise HTTPException(400, str(error))
+        return {"software_id": saved}
+
+    @app.get("/")
+    def index():
+        return FileResponse(STATIC / "index.html")
+
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    return app
+
+
+def run(host="127.0.0.1", port=8765, open_browser=True, home=None):
+    import uvicorn
+    url = f"http://{host}:{port}/"
+    if open_browser:
+        import webbrowser
+        threading.Timer(1.0, webbrowser.open, args=(url,)).start()
+    print(f"EmThreat GUI running at {url} (Ctrl+C to stop)")
+    uvicorn.run(create_app(home), host=host, port=port, log_level="warning")

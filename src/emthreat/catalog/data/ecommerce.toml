@@ -1,0 +1,42 @@
+# Standalone e-commerce platforms. Each is its own family in a user catalog
+# style list so they share one file.
+
+[[family]]
+id = "magento"
+name = "Magento"
+kind = "ecommerce"
+platform = "php"
+  [[family.fingerprint]]
+  path = "skin/frontend/"
+  confidence = "high"
+  [[family.fingerprint]]
+  path = "js/mage/"
+  confidence = "high"
+  [[family.fingerprint]]
+  path = "media/catalog/product/"
+  confidence = "high"
+  [[family.fingerprint]]
+  path = "app/etc/"
+  confidence = "low"
+
+[[family]]
+id = "opencart"
+name = "OpenCart"
+kind = "ecommerce"
+platform = "php"
+  [[family.fingerprint]]
+  path = "catalog/view/theme/"
+  confidence = "high"
+  [[family.fingerprint]]
+  path = "system/storage/"
+  confidence = "low"
+
+[[family]]
+id = "prestashop"
+name = "PrestaShop"
+kind = "ecommerce"
+platform = "php"
+  [[family.fingerprint]]
+  path = "modules/ps_{name}/"
+  confidence = "high"
+  child = "prestashop:ps_{name}"

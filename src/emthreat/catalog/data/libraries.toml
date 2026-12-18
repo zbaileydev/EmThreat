@@ -1,0 +1,25 @@
+[[family]]
+id = "phpunit"
+name = "PHPUnit (exposed vendor folder)"
+kind = "library"
+platform = "php"
+description = "A PHPUnit copy left in a public vendor/ folder allows remote code execution through eval-stdin.php."
+  [[family.fingerprint]]
+  path = "vendor/phpunit/"
+  confidence = "high"
+  [[family.reference]]
+  title = "CVE-2017-9841: PHPUnit eval-stdin.php remote code execution"
+  url = "https://nvd.nist.gov/vuln/detail/CVE-2017-9841"
+  date = "2017-06-27"
+
+[[family]]
+id = "laravel"
+name = "Laravel"
+kind = "framework"
+platform = "php"
+  [[family.fingerprint]]
+  path = "storage/framework/"
+  confidence = "high"
+  [[family.fingerprint]]
+  path = "vendor/laravel/"
+  confidence = "high"

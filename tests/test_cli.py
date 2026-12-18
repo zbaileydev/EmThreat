@@ -57,3 +57,18 @@ class CliTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ImportCommandTests(unittest.TestCase):
+    def test_import_builds_history(self):
+        with tempfile.TemporaryDirectory() as home:
+            feed = os.path.join(home, "urls.txt")
+            with open(feed, "w") as fh:
+                fh.write("http://a.ex/wp-content/plugins/x/a.php\nhttp://b.ex/wp-content/plugins/x/a.php\n")
+            self.assertEqual(cli.main(["import", feed, "--home", home]), 0)
+            self.assertEqual(cli.main(["import", feed, "--home", home]), 0)
+            from emthreat.store import Store
+            store = Store(os.path.join(home, "history.db"))
+            self.assertEqual(store.count(), 2)
+            store.close()
+            self.assertEqual(cli.main(["import", os.path.join(home, "missing.txt"), "--home", home]), 2)

@@ -10,6 +10,7 @@ that software may have a new exploit targeting it.
 emthreat --help
 '''
 import argparse
+import os
 import sys
 from time import perf_counter as timer
 
@@ -118,7 +119,69 @@ def build_parser():
     return parser
 
 
+def build_gui_parser():
+    parser = argparse.ArgumentParser(
+        prog="emthreat gui",
+        description="Open the EmThreat investigation GUI in your browser. "
+                    "Needs the GUI extras: pip install 'emthreat[gui]'.")
+    parser.add_argument('--port', type=positive_int, default=8765, help="Port (default: 8765).")
+    parser.add_argument('--no-browser', action="store_true", help="Do not open a browser window.")
+    parser.add_argument('--home', default=None,
+                        help="Folder for the history database, stacks and user catalog "
+                             "(default: $EMTHREAT_HOME or ~/.local/share/emthreat).")
+    return parser
+
+
+def build_import_parser():
+    parser = argparse.ArgumentParser(
+        prog="emthreat import",
+        description="Add a feed to the history the GUI analyses. Re-importing only adds new URLs, "
+                    "so running this daily builds up trends.")
+    parser.add_argument('file', help="PhishTank JSON or CSV, or a text file with one URL per line.")
+    parser.add_argument('-i', '--input-type', dest='input_type', choices=["csv", "json", "txt"],
+                        default=None, help="File type (default: from the file name).")
+    parser.add_argument('--source', default="phishtank", help="Name for this feed (default: phishtank).")
+    parser.add_argument('--home', default=None, help="Same as for emthreat gui.")
+    return parser
+
+
+def gui_main(argv):
+    args = build_gui_parser().parse_args(argv)
+    try:
+        from .gui.server import run
+    except ImportError as error:
+        print(f"emthreat: error: {error}", file=sys.stderr)
+        return 2
+    run(port=args.port, open_browser=not args.no_browser, home=args.home)
+    return 0
+
+
+def import_main(argv):
+    args = build_import_parser().parse_args(argv)
+    from .catalog import data_home
+    from .store import Store
+    home = data_home() if args.home is None else args.home
+    store = Store(os.path.join(home, "history.db"))
+    try:
+        read, added = store.import_file(args.file, args.input_type, args.source)
+    except FileNotFoundError:
+        print(f"emthreat: error: file not found: {args.file}", file=sys.stderr)
+        return 2
+    except (ValueError, OSError, EOFError) as error:
+        print(f"emthreat: error: could not read {args.file}: {error}", file=sys.stderr)
+        return 2
+    finally:
+        store.close()
+    print(f"Read {read} URLs, {added} new. History is in {home}.")
+    return 0
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] == "gui":
+        return gui_main(argv[1:])
+    if argv and argv[0] == "import":
+        return import_main(argv[1:])
     args = build_parser().parse_args(argv)
 
     try:

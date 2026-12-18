@@ -1,0 +1,52 @@
+# Hosting features and generic folders. "hosting" entries are real attack
+# surface (shared hosting conventions); "noise" entries are folder names so
+# common they say nothing about the software and are hidden by default.
+
+[[family]]
+id = "well-known"
+name = "/.well-known/ folder"
+kind = "hosting"
+description = "Certificate validation folder created by hosting control panels; often world-writable and used to hide phishing pages."
+  [[family.fingerprint]]
+  path = ".well-known/"
+  confidence = "high"
+  [[family.fingerprint]]
+  path = ".well-known/acme-challenge/"
+  confidence = "high"
+  [[family.fingerprint]]
+  path = ".well-known/pki-validation/"
+  confidence = "high"
+
+[[family]]
+id = "generic-folders"
+name = "Generic folders"
+kind = "noise"
+description = "Folder names common to almost every site. The UAB study removed images/ and cgi-bin/, its two most common substrings."
+  [[family.fingerprint]]
+  path = "images/"
+  [[family.fingerprint]]
+  path = "img/"
+  [[family.fingerprint]]
+  path = "cgi-bin/"
+  [[family.fingerprint]]
+  path = "css/"
+  [[family.fingerprint]]
+  path = "js/"
+  [[family.fingerprint]]
+  path = "assets/"
+  [[family.fingerprint]]
+  path = "includes/"
+  [[family.fingerprint]]
+  path = "admin/"
+  [[family.fingerprint]]
+  path = "files/"
+  [[family.fingerprint]]
+  path = "uploads/"
+
+[[family]]
+id = "kit-online-banking"
+name = "Online banking kit"
+kind = "kit"
+description = "Folder tree of a phishing kit seen on 450+ URLs in the UAB study; it identifies the kit, not a vulnerable app."
+  [[family.fingerprint]]
+  path = "customersupport/onlinebanking/"
