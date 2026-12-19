@@ -69,5 +69,46 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(bad.status_code, 400)
 
 
+    def test_feeds_keys_are_write_only(self):
+        feeds = {f["name"]: f for f in self.client.get("/api/feeds").json()["feeds"]}
+        self.assertFalse(feeds["urlhaus"]["configured"])
+        self.assertTrue(feeds["openphish"]["configured"])
+        r = self.client.put("/api/keys/urlhaus", json={"key": "secret-value-1234"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertNotIn("secret-value-1234", r.text)
+        feeds = {f["name"]: f for f in r.json()["feeds"]}
+        self.assertTrue(feeds["urlhaus"]["configured"])
+        self.assertEqual(feeds["urlhaus"]["fields"][0]["set"], "file")
+        self.assertEqual(self.client.put("/api/keys/urlhaus", json={"nope": "x"}).status_code, 400)
+        self.assertEqual(self.client.put("/api/keys/unknown", json={"key": "x"}).status_code, 404)
+        r = self.client.delete("/api/keys/urlhaus")
+        self.assertFalse({f["name"]: f for f in r.json()["feeds"]}["urlhaus"]["configured"])
+
+    def test_ingest_threat_filter_and_export(self):
+        from unittest import mock
+        from emthreat.feeds import BY_NAME, Fetched
+        urlhaus = ('# id,dateadded,url,url_status,last_online,threat,tags,urlhaus_link,reporter\n'
+                   '"1","2026-12-18 10:00:00","http://m1.ex/wp-content/plugins/kitx/x.sh","online","",'
+                   '"malware_download","","",""\n')
+        self.client.put("/api/keys/urlhaus", json={"key": "k"})
+        with mock.patch.object(BY_NAME["urlhaus"], "fetch",
+                               lambda self, state: Fetched(urlhaus.encode(), "csv")):
+            r = self.client.post("/api/ingest", json={"feeds": ["urlhaus"]})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["results"][0]["added"], 1)
+        all_rows = {x["id"]: x for x in self.client.get("/api/software").json()["software"]}
+        phish = {x["id"]: x for x in self.client.get("/api/software?threat=phishing").json()["software"]}
+        self.assertEqual(all_rows["wordpress:plugin-kitx"]["domains"], 6)
+        self.assertEqual(phish["wordpress:plugin-kitx"]["domains"], 5)
+        self.assertEqual(self.client.get("/api/software?threat=bogus").status_code, 400)
+        self.assertEqual(self.client.post("/api/ingest", json={"feeds": ["nope"]}).status_code, 400)
+        lines = self.client.get("/api/export.jsonl?threat=malware_download").text.strip().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(json.loads(lines[0])["source"], "urlhaus")
+        detail = self.client.get("/api/software/wordpress:plugin-kitx").json()
+        self.assertIn("networks", detail)
+        self.assertIn("sources", detail["samples"][0])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -72,3 +72,39 @@ class ImportCommandTests(unittest.TestCase):
             self.assertEqual(store.count(), 2)
             store.close()
             self.assertEqual(cli.main(["import", os.path.join(home, "missing.txt"), "--home", home]), 2)
+
+
+class FeedCommandTests(unittest.TestCase):
+    def test_feeds_keys_export_round_trip(self):
+        import contextlib
+        import io
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as home:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(cli.main(["feeds", "--home", home]), 0)
+            self.assertIn("urlhaus", out.getvalue())
+            self.assertIn("needs Auth-Key", out.getvalue())
+            with mock.patch("getpass.getpass", return_value="hunter2-secret-key"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["keys", "set", "urlhaus", "--field", "key", "--home", home]), 0)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                cli.main(["keys", "list", "--home", home])
+            self.assertIn("urlhaus", out.getvalue())
+            self.assertNotIn("hunter2-secret-key", out.getvalue())
+            feed = os.path.join(home, "urls.txt")
+            with open(feed, "w") as fh:
+                fh.write("http://a.ex/wp-content/plugins/x/a.php\n")
+            with contextlib.redirect_stdout(io.StringIO()):
+                cli.main(["import", feed, "--home", home, "--source", "mylist"])
+            target = os.path.join(home, "out.jsonl")
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main(["export", "-o", target, "--home", home]), 0)
+            other = os.path.join(home, "other")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["import", target, "--home", other]), 0)
+            from emthreat.store import Store
+            store = Store(os.path.join(other, "history.db"))
+            self.assertEqual([r.source for r in store.records()], ["mylist"])
+            store.close()

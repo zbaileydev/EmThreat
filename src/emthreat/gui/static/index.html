@@ -23,7 +23,13 @@
       <option value="30">30 days</option>
     </select></label>
     <label>Source <select id="source-select"><option value="">All</option></select></label>
-    <button id="import-button" type="button">Import feed</button>
+    <label>Threat <select id="threat-select">
+      <option value="">All</option>
+      <option value="phishing">Phishing</option>
+      <option value="malware_download">Malware download</option>
+    </select></label>
+    <button id="feeds-button" type="button">Feeds</button>
+    <button id="import-button" type="button" class="ghost">Import file</button>
   </div>
 </header>
 <div id="summary" class="summary"></div>
@@ -32,15 +38,36 @@
 <dialog id="import-dialog">
   <form method="dialog" id="import-form">
     <h2>Import a feed</h2>
-    <p class="muted">PhishTank JSON or CSV, or a plain list of URLs (one per line). Re-importing a newer feed only adds URLs not seen before, so importing daily builds up the history that trends need.</p>
+    <p class="muted">PhishTank or URLhaus JSON/CSV, JSONL records (url plus optional host, ip, asn, country, submitted_at), or a plain list of URLs (one per line). Re-importing a newer feed only adds URLs not seen before, so importing daily builds up the history that trends need.</p>
     <label>File <input type="file" name="file" required></label>
     <label>Format <select name="format">
       <option value="">From file name</option>
-      <option value="json">JSON</option><option value="csv">CSV</option><option value="txt">Text, one URL per line</option>
+      <option value="json">JSON</option><option value="jsonl">JSONL, one record per line</option><option value="csv">CSV</option><option value="txt">Text, one URL per line</option>
     </select></label>
     <label>Source name <input name="source" value="phishtank"></label>
     <p id="import-result" class="muted"></p>
     <div class="actions"><button value="cancel" formnovalidate class="ghost">Close</button><button id="import-submit" value="default">Import</button></div>
+  </form>
+</dialog>
+
+<dialog id="feeds-dialog" class="wide">
+  <form method="dialog" id="feeds-form">
+    <h2>Feeds</h2>
+    <p class="muted">Fetch phishing feeds straight into your history. Free feeds work right away; keyed and paid feeds turn on once you save their key. Keys are stored in <code>keys.toml</code> in your EmThreat folder (owner-only) and are never shown again here. Environment variables named <code>EMTHREAT_&lt;FEED&gt;_KEY</code> take precedence.</p>
+    <div id="feeds-list" class="feeds-list"></div>
+    <details class="card">
+      <summary>IP, ASN and country enrichment</summary>
+      <p class="muted">Feeds that give only URLs get ASN and country from a local IPinfo Lite database. Save a free token from <a href="https://ipinfo.io/lite" target="_blank" rel="noopener noreferrer">ipinfo.io/lite</a>, then run <code>emthreat enrich --download</code> once (needs <code>pip install 'emthreat[enrich]'</code>).</p>
+      <div class="key-row"><input type="password" id="ipinfo-token" placeholder="IPinfo Lite token" autocomplete="off"><button type="button" class="small" id="ipinfo-save">Save token</button></div>
+    </details>
+    <label class="inline"><input type="checkbox" id="feeds-force"> Fetch even if a feed was fetched recently</label>
+    <label class="inline"><input type="checkbox" id="feeds-resolve"> Look up missing IPs in DNS (slow; contacts attacker DNS)</label>
+    <p id="feeds-result" class="muted"></p>
+    <div class="actions">
+      <a class="ghost button-link" href="/api/export.jsonl" download>Export JSONL</a>
+      <button value="cancel" formnovalidate class="ghost">Close</button>
+      <button id="feeds-fetch-all" type="button">Fetch all ready feeds</button>
+    </div>
   </form>
 </dialog>
 
