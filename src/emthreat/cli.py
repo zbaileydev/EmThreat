@@ -355,12 +355,226 @@ def export_main(argv):
     return 0
 
 
+def load_analysis(home, window=7, source=None, threat=None):
+    from .analysis import Analysis
+    from .catalog import Catalog
+    store = open_store(home)
+    try:
+        records = store.records(source=source, threat=threat, merge=True)
+    finally:
+        store.close()
+    catalog = Catalog.load(user_file=os.path.join(home, "user_catalog.toml"))
+    return Analysis(records, catalog, window_days=window)
+
+
+def window_arg(parser):
+    parser.add_argument('-w', '--window', type=positive_int, default=7,
+                        help="Days counted as recent when deciding new or emerging (default 7).")
+
+
+def hunt_main(argv):
+    from .hunt import FORMATS, HOT, build_pack
+    parser = argparse.ArgumentParser(
+        prog="emthreat hunt",
+        description="Generate hunts on your own infrastructure for software trending in phishing "
+                    "URLs: web log queries (Splunk, Sentinel, Elastic) that rank servers by "
+                    "whether the paths answered, Sigma rules, YARA rules for log archives and "
+                    "web roots, and find commands. With no --software or --stack, covers "
+                    "everything new or emerging.")
+    parser.add_argument('-s', '--software', action='append', default=[],
+                        help="Software id, e.g. phpunit or wordpress:plugin-foo (repeatable). "
+                             "A platform stands for its new or emerging plugins.")
+    parser.add_argument('--stack', default=None, help="Hunt for the new or emerging items of this stack.")
+    parser.add_argument('--active', action='store_true',
+                        help="Also include software that is merely active in the window.")
+    parser.add_argument('-f', '--format', choices=FORMATS + ("markdown", "json"), default="markdown",
+                        help="One output (default: markdown with every format).")
+    parser.add_argument('-o', '--output', default="-", help="File to write (default: stdout).")
+    parser.add_argument('--web-root', default="/var/www", help="Web root for the find commands.")
+    parser.add_argument('--splunk-index', default="*", help="Splunk index to search (default *).")
+    parser.add_argument('--elastic-index', default="logs-*", help="Elastic index pattern.")
+    window_arg(parser)
+    home_arg(parser)
+    args = parser.parse_args(argv)
+    home = resolve_home(args.home)
+    stack = None
+    if args.stack and not args.software:
+        from .stacks import find_stack, load_stacks
+        stack = find_stack(load_stacks(home), args.stack)
+        if stack is None:
+            print(f"emthreat: error: no stack named {args.stack!r}", file=sys.stderr)
+            return 2
+    analysis = load_analysis(home, args.window)
+    statuses = HOT + (("active",) if args.active else ())
+    pack = build_pack(analysis, ids=args.software or None, stack=stack, statuses=statuses,
+                      web_root=args.web_root, splunk_index=args.splunk_index,
+                      elastic_index=args.elastic_index)
+    if not pack.targets:
+        print("Nothing to hunt for: no matching software is new or emerging with usable paths. "
+              "Try --active, or name software with --software.", file=sys.stderr)
+        return 1
+    if args.format == "markdown":
+        text = pack.markdown()
+    elif args.format == "json":
+        import json
+        text = json.dumps({"title": pack.title, "targets": [t.as_dict() for t in pack.targets],
+                           "outputs": pack.render_all()}, indent=1) + "\n"
+    else:
+        text = pack.render(args.format)
+    if args.output == "-":
+        sys.stdout.write(text)
+    else:
+        with open(args.output, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        print(f"Wrote {args.format} hunt for {len(pack.targets)} software to {args.output}.",
+              file=sys.stderr)
+    return 0
+
+
+def search_main(argv):
+    from .search import SearchError, search
+    parser = argparse.ArgumentParser(
+        prog="emthreat search",
+        description="Search the history for an IP, network (CIDR), ASN (AS64500), host, URL "
+                    "fragment, or field:value (host:, ip:, asn:, url:, country:, brand:, "
+                    "software:). Defanged input is accepted.")
+    parser.add_argument('query', nargs='+')
+    parser.add_argument('-n', '--limit', type=positive_int, default=25, help="URLs to list (default 25).")
+    parser.add_argument('--json', action='store_true', help="Print the full result as JSON.")
+    window_arg(parser)
+    home_arg(parser)
+    args = parser.parse_args(argv)
+    analysis = load_analysis(resolve_home(args.home), args.window)
+    try:
+        result = search(analysis, " ".join(args.query), limit=args.limit)
+    except SearchError as error:
+        print(f"emthreat: error: {error}", file=sys.stderr)
+        return 2
+    if args.json:
+        import json
+        print(json.dumps(result, indent=1))
+        return 0
+    if not result["urls"]:
+        print(f"No URLs match {result['field']}:{result['value']}.")
+        return 1
+    print(f"{result['urls']} URLs on {result['domains']} domains match "
+          f"{result['field']}:{result['value']}, {result['first_seen'][:10]} to "
+          f"{result['last_seen'][:10]}.")
+    for title, key in (("Software", "software"), ("Networks", "networks"), ("IPs", "ips"),
+                       ("Countries", "countries"), ("Brands", "brands"), ("Hosts", "hosts")):
+        items = result["facets"][key][:5]
+        if items:
+            shown = ", ".join(f"{i['value']}{' ' + i['label'] if i.get('label') else ''} ({i['count']})"
+                              for i in items)
+            print(f"  {title}: {shown}")
+    print()
+    for r in result["results"]:
+        defanged = r["url"].replace("http", "hxxp", 1).replace(".", "[.]")
+        extra = " ".join(x for x in (r["ip"] or "", f"AS{r['asn']}" if r["asn"] else "",
+                                     r["country"] or "", r["target"]) if x)
+        print(f"{r['submitted_at'][:10]}  {defanged}  {extra}")
+    if result["truncated"]:
+        print(f"... {result['urls'] - len(result['results'])} more; use -n to list more.")
+    return 0
+
+
+def parse_interval(text):
+    units = {"s": 1, "m": 60, "h": 3600}
+    text = text.strip().lower()
+    try:
+        if text[-1] in units:
+            seconds = int(text[:-1]) * units[text[-1]]
+        else:
+            seconds = int(text) * 60
+    except (ValueError, IndexError):
+        raise argparse.ArgumentTypeError(f"{text!r} is not an interval like 15m or 1h")
+    if seconds < 60:
+        raise argparse.ArgumentTypeError("interval must be at least 1m")
+    return seconds
+
+
+def watch_main(argv):
+    from .alerts import AlertError, destinations, find_changes, load_state, save_state, send, summary_lines
+    from .stacks import find_stack, load_stacks
+    parser = argparse.ArgumentParser(
+        prog="emthreat watch",
+        description="Fetch due feeds, then alert when software in a stack turns new or emerging. "
+                    "Destinations: --notify slack:URL, teams:URL or webhook:URL, or the "
+                    "EMTHREAT_NOTIFY environment variable (space separated). Each item is "
+                    "alerted once per status. Alerts are always printed too.")
+    parser.add_argument('--notify', action='append', default=[], metavar="KIND:URL")
+    parser.add_argument('--stack', action='append', default=[],
+                        help="Only this stack (repeatable; default: every stack).")
+    parser.add_argument('--once', action='store_true', help="Run one cycle and exit (for cron).")
+    parser.add_argument('--interval', type=parse_interval, default=parse_interval("15m"),
+                        help="Time between cycles when looping (default 15m).")
+    parser.add_argument('--no-ingest', action='store_true', help="Do not fetch feeds; analyse what is stored.")
+    parser.add_argument('--dry-run', action='store_true',
+                        help="Print what would be sent; send nothing and do not record it.")
+    window_arg(parser)
+    home_arg(parser)
+    args = parser.parse_args(argv)
+    home = resolve_home(args.home)
+    try:
+        dests = destinations(args.notify)
+    except AlertError as error:
+        print(f"emthreat: error: {error}", file=sys.stderr)
+        return 2
+    stacks = load_stacks(home)
+    if args.stack:
+        missing = [n for n in args.stack if find_stack(stacks, n) is None]
+        if missing:
+            print(f"emthreat: error: no stack named {', '.join(map(repr, missing))}", file=sys.stderr)
+            return 2
+        stacks = [s for s in stacks if s["name"] in args.stack]
+    if not stacks:
+        print("emthreat: error: no stacks yet. Create one in the GUI (emthreat gui) first.",
+              file=sys.stderr)
+        return 2
+    if not dests and not args.dry_run:
+        print("No --notify destination or EMTHREAT_NOTIFY set; alerts are only printed.",
+              file=sys.stderr)
+    import time
+    while True:
+        if not args.no_ingest:
+            from .ingest import run_feeds
+            store = open_store(home)
+            try:
+                for r in run_feeds(store, home):
+                    if r["status"] == "error":
+                        print(f"{r['feed']}: error: {r['message']}", file=sys.stderr)
+            finally:
+                store.close()
+        analysis = load_analysis(home, args.window)
+        state = load_state(home)
+        changes, new_state = find_changes(analysis, stacks, state)
+        stamp = time.strftime("%Y-%m-%d %H:%M")
+        if not changes:
+            print(f"{stamp} nothing new in {', '.join(s['name'] for s in stacks)}.")
+        for name, rows in changes.items():
+            print(f"{stamp} stack {name!r}: {len(rows)} item(s) turned new or emerging")
+            for line in summary_lines(name, rows, analysis):
+                print("  - " + line)
+        if not args.dry_run:
+            errors = send(dests, changes, analysis) if dests else []
+            for e in errors:
+                print(f"emthreat: alert not delivered: {e}", file=sys.stderr)
+            if not errors:
+                save_state(home, {**state, **new_state})
+        if args.once:
+            return 0
+        time.sleep(args.interval)
+
+
 SUBCOMMANDS = {
     "ingest": ingest_main,
     "feeds": feeds_main,
     "keys": keys_main,
     "enrich": enrich_main,
     "export": export_main,
+    "hunt": hunt_main,
+    "search": search_main,
+    "watch": watch_main,
 }
 
 

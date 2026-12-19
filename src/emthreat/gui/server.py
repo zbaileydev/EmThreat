@@ -8,21 +8,19 @@ import threading
 from pathlib import Path
 
 from ..analysis import CHART_WEEKS, WINDOW_DAYS, Analysis
-from ..catalog import KINDS, Catalog, CatalogError, add_user_label, data_home, _toml_str
+from ..catalog import KINDS, Catalog, CatalogError, add_user_label, data_home
 from ..feeds import BY_NAME
+from ..hunt import FORMAT_TITLES, FORMATS as HUNT_FORMATS, HOT, build_pack
 from ..ingest import feed_overview, run_feeds
 from ..keys import KeyStore
 from ..records import THREAT_TYPES
+from ..search import SearchError, search
+from ..stacks import find_stack, load_stacks, save_stacks
 from ..store import FORMATS, Store, decode_bytes, guess_format
 
 try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover
-    import tomli as tomllib
-
-try:
-    from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
-    from fastapi.responses import FileResponse, StreamingResponse
+    from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
+    from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
     from fastapi.staticfiles import StaticFiles
 except ImportError as error:  # pragma: no cover
     raise ImportError("The GUI needs extra packages: pip install 'emthreat[gui]'") from error
@@ -40,7 +38,6 @@ class State:
         self.keys = KeyStore(self.home)
         self.ingest_lock = threading.Lock()
         self.user_catalog = self.home / "user_catalog.toml"
-        self.stacks_file = self.home / "stacks.toml"
         self.lock = threading.Lock()
         self._catalog = None
         self._catalog_key = None
@@ -70,23 +67,10 @@ class State:
     # ---- stacks --------------------------------------------------------
 
     def stacks(self):
-        if not self.stacks_file.exists():
-            return []
-        with open(self.stacks_file, "rb") as fh:
-            data = tomllib.load(fh)
-        return [{"name": s["name"], "software": list(s.get("software", []))}
-                for s in data.get("stack", []) if s.get("name")]
+        return load_stacks(self.home)
 
     def save_stacks(self, stacks):
-        lines = ["# EmThreat stacks: the software each analyst wants trends for."]
-        for stack in stacks:
-            items = ", ".join(_toml_str(s) for s in stack["software"])
-            lines += ["", "[[stack]]", f"name = {_toml_str(stack['name'])}",
-                      f"software = [{items}]"]
-        self.home.mkdir(parents=True, exist_ok=True)
-        tmp = self.stacks_file.with_suffix(".tmp")
-        tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        tmp.replace(self.stacks_file)
+        save_stacks(self.home, stacks)
 
 
 def create_app(home=None):
@@ -133,6 +117,51 @@ def create_app(home=None):
         analysis = state.analysis(source, window, threat)
         return {"patterns": analysis.unmapped(min_urls=max(1, min_urls),
                                               min_domains=max(1, min_domains))}
+
+    @app.get("/api/search")
+    def run_search(q: str = "", source: str = "", window: int = WINDOW_DAYS, threat: str = "",
+                   limit: int = 200):
+        analysis = state.analysis(source, window, threat)
+        try:
+            return search(analysis, q, limit=limit)
+        except SearchError as error:
+            raise HTTPException(400, str(error))
+
+    def hunt_pack(software, stack, source, window, threat, include_active, web_root,
+                  splunk_index, elastic_index):
+        analysis = state.analysis(source, window, threat)
+        statuses = HOT + (("active",) if include_active else ())
+        stack_def = None
+        if stack and not software:
+            stack_def = find_stack(state.stacks(), stack)
+            if stack_def is None:
+                raise HTTPException(404, f"no stack named {stack}")
+        options = {k: v for k, v in (("web_root", web_root), ("splunk_index", splunk_index),
+                                     ("elastic_index", elastic_index)) if v}
+        for key, value in options.items():
+            if not all(c.isalnum() or c in "/._-*" for c in value) or value.startswith("-"):
+                raise HTTPException(400, f"{key} may only contain letters, digits and / . _ - *")
+        return build_pack(analysis, ids=software or None, stack=stack_def, statuses=statuses,
+                          **options)
+
+    @app.get("/api/hunt")
+    def hunt(software: list = Query(default=[]), stack: str = "", source: str = "",
+             window: int = WINDOW_DAYS, threat: str = "", active: bool = False,
+             web_root: str = "", splunk_index: str = "", elastic_index: str = ""):
+        pack = hunt_pack(software, stack, source, window, threat, active, web_root,
+                         splunk_index, elastic_index)
+        return {"title": pack.title, "targets": [t.as_dict() for t in pack.targets],
+                "formats": [{"id": f, "title": FORMAT_TITLES[f]} for f in HUNT_FORMATS],
+                "outputs": pack.render_all()}
+
+    @app.get("/api/hunt.md")
+    def hunt_markdown(software: list = Query(default=[]), stack: str = "", source: str = "",
+                      window: int = WINDOW_DAYS, threat: str = "", active: bool = False,
+                      web_root: str = "", splunk_index: str = "", elastic_index: str = ""):
+        pack = hunt_pack(software, stack, source, window, threat, active, web_root,
+                         splunk_index, elastic_index)
+        return PlainTextResponse(pack.markdown(), media_type="text/markdown", headers={
+            "Content-Disposition": 'attachment; filename="emthreat-hunt.md"'})
 
     @app.post("/api/import")
     async def import_feed(file: UploadFile = File(...), format: str = Form(""),

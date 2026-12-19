@@ -14,6 +14,9 @@
     <a href="#/software" data-nav="software">Software</a>
     <a href="#/unmapped" data-nav="unmapped">Unmapped paths</a>
   </nav>
+  <form id="search-form" class="search" role="search">
+    <input id="search-input" type="search" placeholder="Search IP, CIDR, AS, host, URL…" aria-label="Search the history" autocomplete="off">
+  </form>
   <div class="controls">
     <label>Stack <select id="stack-select"></select></label>
     <button id="edit-stack" type="button" class="ghost">Edit</button>
@@ -107,6 +110,30 @@
     <p class="muted">Saved to your user catalog; every matching URL is mapped automatically from now on.</p>
     <p id="label-error" class="error"></p>
     <div class="actions"><button value="cancel" formnovalidate class="ghost">Cancel</button><button id="label-save" value="default">Save label</button></div>
+  </form>
+</dialog>
+
+<dialog id="hunt-dialog" class="wide">
+  <form method="dialog" id="hunt-form">
+    <h2 id="hunt-title">Hunt on your own servers</h2>
+    <p class="muted">Queries and rules for the paths of this software, to check your own web servers. Log queries rank each server: a 2xx answer to a POST first (exploited, or a phishing kit receiving credentials), then any 2xx (the path exists on your server), then probes rising against your own baseline, then plain probing. YARA has one rule per software for log archives and one for web roots that looks for phishing kit pages naming the brands these sites were used against.</p>
+    <div id="hunt-targets" class="hunt-targets"></div>
+    <div class="hunt-options">
+      <label class="inline"><input type="checkbox" id="hunt-active"> Include software that is only active, not new or emerging</label>
+      <label>Web root <input id="hunt-webroot" name="web_root" value="/var/www" size="14"></label>
+      <label>Splunk index <input id="hunt-splunk" name="splunk_index" value="*" size="8"></label>
+      <label>Elastic index <input id="hunt-elastic" name="elastic_index" value="logs-*" size="10"></label>
+      <button type="button" class="ghost small" id="hunt-refresh">Update</button>
+    </div>
+    <div id="hunt-tabs" class="tabs" role="tablist"></div>
+    <pre id="hunt-output" class="hunt-output mono" tabindex="0"></pre>
+    <p id="hunt-error" class="error"></p>
+    <div class="actions">
+      <a id="hunt-markdown" class="ghost button-link" href="#" download>Download all (Markdown)</a>
+      <button type="button" class="ghost" id="hunt-download">Download this</button>
+      <button type="button" class="ghost" id="hunt-copy">Copy</button>
+      <button value="cancel" formnovalidate>Close</button>
+    </div>
   </form>
 </dialog>
 

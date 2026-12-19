@@ -62,6 +62,33 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(r.json()["stacks"], [{"name": "Web", "software": ["drupal"]}])
         self.assertEqual(self.client.delete("/api/stacks/Web").json()["stacks"], [])
 
+    def test_search_and_pivot(self):
+        r = self.client.get("/api/search", params={"q": "host:w1.ex"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["urls"], 1)
+        self.assertEqual(r.json()["results"][0]["software"][0]["id"], "wordpress:plugin-kitx")
+        r = self.client.get("/api/search", params={"q": "brand:PayPal"}).json()
+        self.assertEqual(r["urls"], 5)
+        self.assertEqual(r["facets"]["software"][0]["query"], "software:wordpress:plugin-kitx")
+        self.assertEqual(self.client.get("/api/search", params={"q": "ip:nope"}).status_code, 400)
+        self.assertEqual(self.client.get("/api/search", params={"q": ""}).status_code, 400)
+
+    def test_hunt(self):
+        r = self.client.get("/api/hunt", params={"software": ["wordpress"]})
+        self.assertEqual(r.status_code, 200, r.text)
+        data = r.json()
+        self.assertEqual([t["id"] for t in data["targets"]], ["wordpress:plugin-kitx"])
+        self.assertIn('uri_path="*/wp-content/plugins/kitx/*"', data["outputs"]["splunk"])
+        self.assertIn("rule EmThreat_Logs_wordpress_plugin_kitx", data["outputs"]["yara"])
+        self.client.put("/api/stacks/Web", json={"software": ["wordpress"]})
+        r = self.client.get("/api/hunt", params={"stack": "Web", "web_root": "/srv/www"})
+        self.assertIn("find /srv/www", r.json()["outputs"]["find"])
+        self.assertEqual(self.client.get("/api/hunt", params={"stack": "Nope"}).status_code, 404)
+        bad = self.client.get("/api/hunt", params={"stack": "Web", "web_root": "/x; rm -rf /"})
+        self.assertEqual(bad.status_code, 400)
+        md = self.client.get("/api/hunt.md", params={"stack": "Web"})
+        self.assertTrue(md.text.startswith("# EmThreat hunt: stack Web"))
+
     def test_reimport_adds_nothing(self):
         r = self.client.post("/api/import", files={"file": ("feed.json", feed())})
         self.assertEqual(r.json()["added"], 0)

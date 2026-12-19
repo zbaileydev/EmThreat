@@ -108,3 +108,39 @@ class FeedCommandTests(unittest.TestCase):
             store = Store(os.path.join(other, "history.db"))
             self.assertEqual([r.source for r in store.records()], ["mylist"])
             store.close()
+
+
+class HuntCliTests(unittest.TestCase):
+    def setUp(self):
+        import json
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.home = self.dir.name
+        feed = os.path.join(self.home, "feed.jsonl")
+        with open(feed, "w") as fh:
+            for i in range(6):
+                fh.write(json.dumps({"url": f"http://s{i}.ex/vendor/phpunit/phpunit/src/Util/v.php",
+                                     "submitted_at": f"2026-12-1{i}T00:00:00+00:00",
+                                     "ip": f"198.51.100.{i}", "asn": 64501, "target": "Chase"}) + "\n")
+        self.assertEqual(cli.main(["import", feed, "--home", self.home]), 0)
+
+    def test_hunt_formats(self):
+        out = os.path.join(self.home, "rules.yar")
+        self.assertEqual(cli.main(["hunt", "-s", "phpunit", "-f", "yara", "-o", out,
+                                   "--home", self.home]), 0)
+        with open(out) as fh:
+            self.assertIn('"/vendor/phpunit/"', fh.read())
+        self.assertEqual(cli.main(["hunt", "--stack", "missing", "--home", self.home]), 2)
+
+    def test_search(self):
+        self.assertEqual(cli.main(["search", "AS64501", "--home", self.home]), 0)
+        self.assertEqual(cli.main(["search", "ip:10.0.0.1", "--home", self.home]), 1)
+
+    def test_watch_dry_run(self):
+        from emthreat.stacks import save_stacks
+        self.assertEqual(cli.main(["watch", "--once", "--no-ingest", "--home", self.home]), 2)
+        save_stacks(self.home, [{"name": "Web", "software": ["phpunit"]}])
+        self.assertEqual(cli.main(["watch", "--once", "--no-ingest", "--dry-run",
+                                   "--home", self.home]), 0)
+        self.assertEqual(cli.main(["watch", "--once", "--no-ingest", "--notify", "slack:http://x",
+                                   "--home", self.home]), 2)

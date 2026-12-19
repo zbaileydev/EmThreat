@@ -163,3 +163,23 @@ dialog.wide { width: min(760px, 96vw); }
 .chip.fail .dot { background: var(--critical); }
 dialog label.inline { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
 .button-link { display: inline-block; padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; color: var(--ink); text-decoration: none; margin-right: auto; }
+
+/* search and pivots */
+.search input { width: 260px; }
+a.pivot { color: inherit; border-bottom: 1px dotted var(--ink-2); }
+a.pivot:hover { color: var(--accent-ink); text-decoration: none; border-bottom-color: var(--accent-ink); }
+.facets { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px 20px; }
+.facets h2 { margin-top: 12px; }
+.query-help code { white-space: nowrap; }
+
+/* hunt dialog */
+#hunt-dialog { width: min(1040px, 96vw); }
+.hunt-targets { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.hunt-options { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 8px 0; font-size: 13px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--border); margin-top: 8px; }
+.tabs button { background: transparent; color: var(--ink-2); border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; padding: 5px 10px; }
+.tabs button[aria-selected=true] { color: var(--accent-ink); border-color: var(--border); background: var(--surface); font-weight: 600; margin-bottom: -1px; }
+.hunt-output { background: var(--page); border: 1px solid var(--border); border-top: none; border-radius: 0 0 6px 6px; padding: 10px 12px; margin: 0; max-height: 50vh; overflow: auto; white-space: pre; font-size: 12px; }
+#hunt-dialog .hunt-options label { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+#hunt-dialog .hunt-options label > input { display: inline-block; width: auto; margin: 0; }
+#hunt-dialog .hunt-options .inline { flex-basis: 100%; }
