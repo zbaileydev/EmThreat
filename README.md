@@ -96,7 +96,7 @@ emthreat ingest --feed openphish  # just one feed (repeat --feed for several)
 
 | Feed | Key | Gives | Fetched at most every |
 | --- | --- | --- | --- |
-| `phishtank` | Application key (optional, but needed for regular downloads; sign-ups are closed) | URL, submission time, brand, IP, ASN (country when included) | 1 h |
+| `phishtank` | Application key (optional, but needed for regular downloads; sign-ups are closed) | URL, submission time, brand, IP, ASN, country | 1 h |
 | `urlhaus` | Free abuse.ch Auth-Key | URL, time added, threat type (malware download) | 5 min |
 | `openphish` | None | URL only; EmThreat records when it first saw it | 1 h (feed updates every 12 h) |
 | `phishstats` | Optional free key (raises the daily quota) | URL, time, IP, ASN, country | 90 min |
