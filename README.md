@@ -1,6 +1,6 @@
 ![EmThreat Logo](https://imgur.com/Hv703W4.png)
 
-# About EmThreat 1.6
+# About EmThreat 1.7
 Threat Intelligence tool utilizing a CLI interface to detect emerging threats by analyzing reports from phishing feeds: PhishTank, URLhaus, OpenPhish, PhishStats, and paid feeds such as OpenPhish Premium and urlscan Pro. `emthreat ingest` fetches them directly; files downloaded by hand can be imported too.
 
 The goal of this tool is to quickly analyze the most common paths of phishing websites, which can be used to classify recently vulnerable software and provide immediate warning to security teams before wide-scale attacks are reported.
@@ -8,6 +8,11 @@ The goal of this tool is to quickly analyze the most common paths of phishing we
 This is built off of the amazing research done by [UAB's Center for Cyber Security][(https://www.uab.edu/cas/thecenter/images/Documents/Identifying-Vulnerable-Websites-by-Analysis-of-Common-Strings-in-Phishing-URLs.pdf](https://web.archive.org/web/20170810082219if_/http://www.uab.edu/cas/thecenter/images/Documents/Identifying-Vulnerable-Websites-by-Analysis-of-Common-Strings-in-Phishing-URLs.pdf))
 
 ## Updates
+
+### 1.7
+- **Hunt on your own servers.** `emthreat hunt` (or *Hunt on my servers* in the GUI) turns what is trending into Splunk, Microsoft Sentinel and Elastic queries, Sigma rules, YARA rules and find commands for your own web servers. The log queries rank each server from "2xx answer to a POST" down to "plain probing" and compare your recent requests against your own baseline.
+- **Search and pivots.** Search the history for an IP, network, ASN, host, URL, country, brand or software (`emthreat search`, or the search box in the GUI). Every host, IP, network, country and brand in the GUI is a link that pivots to it.
+- **Alerts.** `emthreat watch` fetches due feeds and posts to Slack, Microsoft Teams or any webhook when software in a stack turns new or emerging. Run it from cron with `--once`.
 
 ### 1.6
 - Multi-feed ingestion. `emthreat ingest` (or Feeds in the GUI) fetches PhishTank, URLhaus, OpenPhish Community and PhishStats, plus OpenPhish Premium and urlscan Pro with your own key. Each feed is fetched no more often than its update cycle, and raw downloads are kept for auditing.
@@ -160,6 +165,65 @@ name = "VirtueMart (com_virtuemart)"
 
 The seed catalog covers the paper's applications (WordPress, Joomla/Mambo with com_expose and com_virtuemart, XOOPS, phpBB) plus Drupal, Magento, OpenCart, PrestaShop, Laravel, exposed PHPUnit and `/.well-known/`. Kinds `noise` (generic folders such as `images/` and `cgi-bin/`) and `kit` (phishing kit folders) are hidden by default, as the paper removed them. Labels made in the GUI go to `user_catalog.toml` in the history folder, which uses the same format.
 
+## Hunting on your own infrastructure
+
+A phishing URL on `/vendor/phpunit/phpunit/src/Util/` says that sites with an exposed PHPUnit are being compromised to host phishing pages. The same paths are what attackers request when they probe your servers, and where a kit dropped on your servers would be served from. `emthreat hunt` writes the checks for you:
+
+```
+emthreat hunt                          # everything new or emerging, every format, as Markdown
+emthreat hunt --stack "Web team"       # only your stack's new or emerging items
+emthreat hunt -s phpunit -f splunk     # one software, one format
+emthreat hunt -s wordpress --active -f yara -o rules.yar
+```
+
+| Format (`-f`) | What it is |
+| --- | --- |
+| `splunk` | SPL over CIM Web fields (`uri_path`, `src`, `dest`, `status`, `http_method`). `--splunk-index` sets the index. |
+| `sentinel` | KQL over the ASIM web session parser (`_Im_WebSession`), which covers most web server, proxy and WAF sources. |
+| `sentinel-iis` | KQL over `W3CIISLog`. |
+| `elastic` | ES&#124;QL over ECS fields (`url.path`, `source.ip`, `host.name`, `http.*`). `--elastic-index` sets the index pattern. |
+| `sigma` | Two Sigma rules (`category: webserver`): requests to the paths, and 2xx answers for them. |
+| `yara` | One rule per software for access log archives (`yara -r rules.yar /var/log/nginx/`), plus one for web roots that looks for phishing kit pages naming the brands these sites were used against and collecting credentials. |
+| `find` | Lists those folders under `--web-root`, files in them changed since the trend began, and the kit file names seen. |
+| `regex` | One case-insensitive regex for grep or any log search. |
+| `json`, `markdown` | Everything at once. |
+
+The log queries group requests by server and software over the window plus four weeks, and rank each row:
+
+1. **critical**: a 2xx answer to a POST (the software was exploited, or a kit is receiving credentials),
+2. **high**: any 2xx answer (the path exists on your server),
+3. **medium**: probes in the window at least twice your own weekly baseline,
+4. **low**: probing, nothing served.
+
+A platform such as WordPress stands for its new or emerging plugins, because its own paths are on every WordPress site. Stack items not seen in the data use the catalog's fixed paths, so you can check ahead. Paths, file names and brands come from phishing feeds, which attackers write, so anything outside a small safe character set is dropped before it reaches a rule. Field names follow each platform's common schema; rename them if your sources differ.
+
+## Search and pivots
+
+```
+emthreat search 203.0.113.7            # an IP; 203.0.113.0/24 for a network
+emthreat search AS64500
+emthreat search host:bad.example       # a host and its subdomains
+emthreat search hxxp://bad[.]example/wp-content/   # defanged input works
+emthreat search brand:PayPal --json
+```
+
+Fields: `ip:`, `asn:`, `host:`, `url:`, `country:`, `brand:` (or `target:`), `software:`. Without a field, IPs, networks and `AS` numbers are recognised, text with a `/` searches URLs, and anything else searches hosts. Results list the software, networks, IPs, hosts, countries and brands the matching URLs share; in the GUI each is a link to the next search.
+
+![Search](docs/gui-search.png)
+
+## Alerts
+
+```
+export EMTHREAT_NOTIFY="slack:https://hooks.slack.com/services/... webhook:https://soar.example/hook"
+emthreat watch --once                  # from cron, e.g. every 15 minutes
+emthreat watch --interval 30m          # or keep it running
+emthreat watch --once --dry-run        # print what would be sent
+```
+
+Each cycle fetches the feeds that are due, re-runs the analysis and sends one message per stack listing the items that turned new or emerging, with their paths and references. `teams:` takes a Teams Workflows webhook URL and sends an Adaptive Card; `webhook:` posts JSON (`event`, `stack`, `items`, `summary`) for a SOAR or ticketing tool. An item is alerted once per status, and again if its domains in the window double. Webhook URLs are secrets: keep them in `EMTHREAT_NOTIFY` rather than on the command line.
+
+![Hunt](docs/gui-hunt.png)
+
 ## Contributing
 The code lives in `src/emthreat/`. cli.py is the main driver file that handles arguments, calls functions from supporting libraries, and executes the output.
 
@@ -172,6 +236,8 @@ fetch.py reads local files for the classic CLI.
 records.py defines `UrlRecord`, the one shape every feed is turned into. feeds/ holds the feed adapters (`builtin.py`) and the file readers shared by imports (`formats.py`); to add a feed, subclass `Feed` in `feeds/base.py` and list it in `feeds/__init__.py`. ingest.py runs feeds (fetch, cache, parse, enrich, store), enrich.py does the IP database and DNS lookups, and keys.py stores credentials.
 
 urlgraph.py builds the Graph.
+
+hunt.py builds the hunt packs (queries, Sigma, YARA, find). search.py runs searches and pivots over the analysis. alerts.py finds stack changes and formats Slack, Teams and webhook messages. stacks.py reads and writes stacks.toml.
 
 known_paths.py has the CLI's older software matching (`-s`); the catalog replaces it.
 

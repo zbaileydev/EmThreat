@@ -71,6 +71,13 @@ function safeHref(url) {
   try { return new URL(url).protocol === 'https:' ? url : null; } catch (_) { return null; }
 }
 
+// A link that searches the history for this value (a pivot). Values come from
+// feeds, so they are only ever text, and the query is URI-encoded.
+function pivot(text, query) {
+  if (text === null || text === undefined || text === '') return '';
+  return h('a', { class: 'pivot', href: '#/search/' + encodeURIComponent(query), title: `Search ${query}` }, String(text));
+}
+
 function copy(text, button) {
   navigator.clipboard.writeText(text).then(() => {
     if (!button) return;
@@ -303,7 +310,9 @@ function viewStack() {
       tile(newChildren.length, 'plugins or components first seen in the window'),
       tile(mine.reduce((a, r) => Math.max(a, r.recent_domains), 0), 'most domains for one item in the window')),
     h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0' }, 'Your stack, most urgent first'), h('span', { class: 'spacer' }),
-      h('button', { class: 'ghost small', onclick: () => download(`emthreat-${stack.name}.csv`, exportRows(mine)) }, 'Export CSV')),
+      h('button', { class: 'ghost small', onclick: () => download(`emthreat-${stack.name}.csv`, exportRows(mine)) }, 'Export CSV'),
+      h('button', { class: 'small', disabled: !hot.length, title: hot.length ? '' : 'Nothing in this stack is new or emerging',
+        onclick: () => openHunt({ stack: stack.name }, `stack ${stack.name}`) }, 'Hunt on my servers')),
     mine.length ? softwareTable(mine, weeks, { stack, compact: true })
       : h('p', { class: 'card muted' }, 'Nothing from this stack appears in the data.'),
     missing.length ? h('p', { class: 'muted' }, `Not seen in the data: ${missing.map(catalogName).join(', ')}.`) : null,
@@ -364,6 +373,7 @@ async function viewDetail(id) {
   });
   const btnRegex = h('button', { class: 'ghost small', onclick: (e) => copy(regex, e.target) }, 'Copy as log-search regex');
   const btnList = h('button', { class: 'ghost small', onclick: (e) => copy(pathsList, e.target) }, 'Copy path list');
+  const btnHunt = h('button', { class: 'small', onclick: () => openHunt({ software: [d.id] }, d.name) }, 'Hunt on my servers');
   return h('div', {},
     h('p', {}, h('a', { href: '#/software' }, '← All software'), d.parent ? [' · ', h('a', { href: '#/software/' + encodeURIComponent(d.parent) }, catalogName(d.parent))] : null),
     h('h1', {}, d.name, ' ', statusChip(d.status), ' ', inStack(d, stack) ? h('span', { class: 'chip user' }, 'In your stack') : null),
@@ -379,29 +389,29 @@ async function viewDetail(id) {
       h('p', { class: 'muted' }, `First seen ${day(d.first_seen)}, last seen ${day(d.last_seen)}.`)),
     refs.length ? [h('h2', {}, 'References'), h('ul', { class: 'refs' }, refs)] : null,
     d.children_rows.length ? [h('h2', {}, 'Plugins, themes and components'), softwareTable(d.children_rows, d.weeks, { stack, showFamily: false, compact: true })] : null,
-    h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0' }, 'Paths seen'), h('span', { class: 'spacer' }), btnRegex, btnList),
-    h('p', { class: 'muted' }, 'Search your own web server logs for these paths to check whether attackers have probed you.'),
+    h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0' }, 'Paths seen'), h('span', { class: 'spacer' }), btnRegex, btnList, btnHunt),
+    h('p', { class: 'muted' }, 'Search your own web server logs for these paths to check whether attackers have probed you. Hunt on my servers gives ready-made Splunk, Sentinel and Elastic queries, Sigma and YARA rules.'),
     h('div', { class: 'table-wrap' }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', {}, 'Path'), h('th', { class: 'num' }, 'Domains'), h('th', { class: 'num' }, 'URLs'))),
       h('tbody', {}, d.paths.map((p) => h('tr', {}, h('td', { class: 'mono' }, '/' + p.pattern), h('td', { class: 'num' }, num(p.domains)), h('td', { class: 'num' }, num(p.urls))))))),
     h('details', { class: 'card' }, h('summary', {}, 'Matched by these fingerprints'),
       h('ul', {}, d.fingerprints.map((f) => h('li', {}, h('code', {}, f.path), ` ${f.confidence} confidence`, f.user_defined ? ' (your label)' : '', f.note ? h('span', { class: 'muted' }, ` · ${f.note}`) : null)))),
     h('div', { class: 'cols' },
-      h('div', {}, h('h2', {}, 'Top domains'), simpleTable(['Domain', 'URLs'], d.top_domains.map((x) => [x.domain, x.urls]))),
-      h('div', {}, h('h2', {}, 'Brands targeted'), d.targets.length ? simpleTable(['Target', 'URLs'], d.targets.map((x) => [x.target, x.urls])) : h('p', { class: 'muted' }, 'The feed did not include targets.'))),
+      h('div', {}, h('h2', {}, 'Top domains'), simpleTable(['Domain', 'URLs'], d.top_domains.map((x) => [pivot(x.domain, 'host:' + x.domain), x.urls]))),
+      h('div', {}, h('h2', {}, 'Brands targeted'), d.targets.length ? simpleTable(['Target', 'URLs'], d.targets.map((x) => [pivot(x.target, 'brand:' + x.target), x.urls])) : h('p', { class: 'muted' }, 'The feed did not include targets.'))),
     h('div', { class: 'cols' },
       h('div', {}, h('h2', {}, 'Hosting networks'), d.networks.length
-        ? simpleTable(['Network', 'Domains'], d.networks.map((x) => [`AS${x.asn}${x.as_name ? ' ' + x.as_name : ''}`, x.domains]))
+        ? simpleTable(['Network', 'Domains'], d.networks.map((x) => [pivot(`AS${x.asn}${x.as_name ? ' ' + x.as_name : ''}`, 'asn:' + x.asn), x.domains]))
         : h('p', { class: 'muted' }, 'No ASN data yet. PhishTank and PhishStats include it; enrichment adds it for other feeds.')),
       h('div', {}, h('h2', {}, 'Hosting countries'), d.countries.length
-        ? simpleTable(['Country', 'Domains'], d.countries.map((x) => [x.country, x.domains]))
+        ? simpleTable(['Country', 'Domains'], d.countries.map((x) => [pivot(x.country, 'country:' + x.country), x.domains]))
         : h('p', { class: 'muted' }, 'No country data yet.'))),
     h('h2', {}, 'Most recent URLs'),
     h('p', { class: 'muted' }, 'Defanged for safety. Copy gives the original URL.'),
     h('div', { class: 'table-wrap' }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', {}, 'Submitted'), h('th', {}, 'URL'), h('th', {}, 'IP'), h('th', {}, 'ASN'), h('th', {}, 'Country'), h('th', {}, 'Target'), h('th', {}, 'Feeds'), h('th', {}, ''))),
-      h('tbody', {}, d.samples.map((x) => h('tr', {}, h('td', {}, day(x.submitted_at)), h('td', { class: 'url mono' }, defang(x.url)),
-        h('td', { class: 'mono' }, x.ip || ''), h('td', { class: 'mono' }, x.asn ? 'AS' + x.asn : ''), h('td', {}, x.country || ''), h('td', {}, x.target),
+      h('tbody', {}, d.samples.map((x) => h('tr', {}, h('td', {}, day(x.submitted_at)), h('td', { class: 'url mono' }, pivot(defang(x.url), 'host:' + x.domain)),
+        h('td', { class: 'mono' }, pivot(x.ip, 'ip:' + x.ip)), h('td', { class: 'mono' }, x.asn ? pivot('AS' + x.asn, 'asn:' + x.asn) : ''), h('td', {}, pivot(x.country, 'country:' + x.country)), h('td', {}, pivot(x.target, 'brand:' + x.target)),
         h('td', { class: 'muted' }, (x.sources || []).join(', ')),
         h('td', {}, h('button', { class: 'ghost small', onclick: (e) => copy(x.url, e.target) }, 'Copy'))))))));
 }
@@ -677,6 +687,146 @@ document.getElementById('source-select').addEventListener('change', async (e) =>
   await loadState(); route();
 });
 
+// ---------- search and pivots ----------
+
+const FIELD_TEXT = { ip: 'IP or network', asn: 'network', host: 'host', url: 'URL text', country: 'country', brand: 'brand', software: 'software', text: 'text' };
+
+function searchHelp() {
+  const ex = (q, what) => h('li', {}, h('a', { href: '#/search/' + encodeURIComponent(q) }, h('code', {}, q)), ' ', h('span', { class: 'muted' }, what));
+  return h('div', { class: 'card query-help' }, h('h2', { style: 'margin-top:0' }, 'What you can search'),
+    h('ul', {}, ex('203.0.113.7', 'an IP; 203.0.113.0/24 for a whole network'), ex('AS64500', 'every URL hosted in that network'),
+      ex('host:example.com', 'a host and its subdomains; plain text matches any host containing it'),
+      ex('url:/wp-content/plugins/', 'URLs containing this text (any text with a / works too)'),
+      ex('brand:PayPal', 'the targeted brand'), ex('country:US', 'hosting country'), ex('software:phpunit', 'URLs credited to a software id')),
+    h('p', { class: 'muted' }, 'Defanged indicators such as hxxp://bad[.]example are read as the original.'));
+}
+
+async function viewSearch(q) {
+  document.getElementById('search-input').value = q;
+  if (!q) return h('div', {}, h('h1', {}, 'Search'), searchHelp());
+  let r;
+  try {
+    r = await api('/api/search?' + params({ q, limit: 200 }));
+  } catch (err) {
+    return h('div', {}, h('h1', {}, 'Search'), h('p', { class: 'error' }, err.message), searchHelp());
+  }
+  const heading = h('h1', {}, `${FIELD_TEXT[r.field] || r.field}: `, h('span', { class: 'mono' }, r.value));
+  if (!r.urls) {
+    return h('div', {}, heading, h('p', { class: 'muted' }, 'Nothing in the history matches. The source, threat and window filters at the top apply to search too.'), searchHelp());
+  }
+  const f = r.facets;
+  const facet = (title, items, render) => items.length ? h('div', {}, h('h2', {}, title),
+    simpleTable([title, title === 'Networks' || title === 'Countries' || title === 'Software' ? 'Domains' : 'URLs'], items.map((x) => [render(x), x.count]))) : null;
+  const huntIds = f.software.map((x) => x.id);
+  const rows = r.results;
+  return h('div', {},
+    heading,
+    h('p', { class: 'muted' }, `${num(r.urls)} URLs on ${num(r.domains)} domains, first seen ${day(r.first_seen)}, last seen ${day(r.last_seen)}. Feeds: ${f.sources.map((x) => x.value).join(', ')}.`),
+    h('div', { class: 'card' }, h('h2', { style: 'margin-top:0' }, 'Distinct domains per week'), weeklyChart(r.weekly, r.weeks)),
+    h('div', { class: 'facets' },
+      facet('Software', f.software, (x) => h('a', { href: '#/software/' + encodeURIComponent(x.id) }, x.value)),
+      facet('Networks', f.networks, (x) => pivot(x.value + (x.label ? ' ' + x.label : ''), x.query)),
+      facet('IPs', f.ips, (x) => pivot(x.value, x.query)),
+      facet('Hosts', f.hosts, (x) => pivot(x.value, x.query)),
+      facet('Countries', f.countries, (x) => pivot(x.value, x.query)),
+      facet('Brands', f.brands, (x) => pivot(x.value, x.query))),
+    h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0' }, 'Most recent URLs'), h('span', { class: 'spacer' }),
+      r.truncated ? h('span', { class: 'muted' }, `Showing ${num(rows.length)} of ${num(r.urls)}`) : null,
+      h('button', { class: 'ghost small', onclick: () => download('emthreat-search.csv', [['submitted_at', 'url_defanged', 'host', 'ip', 'asn', 'as_name', 'country', 'target', 'software', 'feeds'],
+        ...rows.map((x) => [x.submitted_at, defang(x.url), x.domain, x.ip, x.asn, x.as_name, x.country, x.target, x.software.map((sw) => sw.id).join(' '), x.sources.join(' ')])]) }, 'Export CSV'),
+      h('button', { class: 'small', disabled: !huntIds.length, onclick: () => openHunt({ software: huntIds, active: true }, `software behind ${r.value}`) }, 'Hunt on my servers')),
+    h('p', { class: 'muted' }, 'Defanged for safety. Click any host, IP, network, country or brand to pivot to it.'),
+    h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Submitted', 'URL', 'IP', 'ASN', 'Country', 'Target', 'Software', 'Feeds', ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, rows.map((x) => h('tr', {},
+        h('td', {}, day(x.submitted_at)),
+        h('td', { class: 'url mono' }, pivot(defang(x.url), 'host:' + x.domain)),
+        h('td', { class: 'mono' }, pivot(x.ip, 'ip:' + x.ip)),
+        h('td', { class: 'mono' }, x.asn ? pivot('AS' + x.asn, 'asn:' + x.asn) : ''),
+        h('td', {}, pivot(x.country, 'country:' + x.country)),
+        h('td', {}, pivot(x.target, 'brand:' + x.target)),
+        h('td', {}, x.software.flatMap((sw, i) => [i ? ', ' : '', h('a', { href: '#/software/' + encodeURIComponent(sw.id) }, sw.name)])),
+        h('td', { class: 'muted' }, x.sources.join(', ')),
+        h('td', {}, h('button', { class: 'ghost small', onclick: (e) => copy(x.url, e.target) }, 'Copy'))))))));
+}
+
+document.getElementById('search-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const q = document.getElementById('search-input').value.trim();
+  location.hash = '#/search/' + encodeURIComponent(q);
+});
+
+// ---------- hunt ----------
+
+const HUNT_FILES = { splunk: 'spl', sentinel: 'kql', 'sentinel-iis': 'kql', elastic: 'esql', sigma: 'yml', yara: 'yar', find: 'sh', regex: 'txt' };
+const hunt = { request: null, data: null, tab: 'splunk' };
+
+function huntQuery() {
+  const p = new URLSearchParams(params());
+  for (const id of hunt.request.software || []) p.append('software', id);
+  if (hunt.request.stack) p.set('stack', hunt.request.stack);
+  if (document.getElementById('hunt-active').checked) p.set('active', 'true');
+  for (const [key, el] of [['web_root', 'hunt-webroot'], ['splunk_index', 'hunt-splunk'], ['elastic_index', 'hunt-elastic']]) {
+    const v = document.getElementById(el).value.trim();
+    if (v) p.set(key, v);
+  }
+  return p.toString();
+}
+
+async function loadHunt() {
+  const err = document.getElementById('hunt-error');
+  const out = document.getElementById('hunt-output');
+  err.textContent = ''; out.textContent = 'Generating…';
+  const qs = huntQuery();
+  document.getElementById('hunt-markdown').href = '/api/hunt.md?' + qs;
+  try {
+    hunt.data = await api('/api/hunt?' + qs);
+  } catch (e) {
+    hunt.data = null; out.textContent = ''; err.textContent = e.message; return;
+  }
+  const targets = document.getElementById('hunt-targets');
+  if (!hunt.data.targets.length) {
+    targets.replaceChildren(h('p', { class: 'muted' }, 'Nothing to hunt for: no matching software is new or emerging with usable paths. Tick "Include software that is only active" to widen it.'));
+    out.textContent = '';
+  } else {
+    targets.replaceChildren(...hunt.data.targets.map((t) => h('span', { class: `chip ${t.status || 'quiet'}`, title: t.needles.join('  ') },
+      h('span', { class: 'dot' }), t.name, ' ', h('span', { class: 'muted mono' }, t.needles.join(' ')))));
+  }
+  renderHuntTabs();
+}
+
+function renderHuntTabs() {
+  const tabs = document.getElementById('hunt-tabs');
+  const formats = hunt.data ? hunt.data.formats : [];
+  tabs.replaceChildren(...formats.map((f) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(f.id === hunt.tab),
+    onclick: () => { hunt.tab = f.id; renderHuntTabs(); } }, f.title)));
+  document.getElementById('hunt-output').textContent = hunt.data && hunt.data.targets.length ? hunt.data.outputs[hunt.tab] : '';
+}
+
+function openHunt(request, label) {
+  hunt.request = request;
+  document.getElementById('hunt-title').textContent = `Hunt on your own servers: ${label}`;
+  document.getElementById('hunt-active').checked = !!request.active;
+  document.getElementById('hunt-targets').replaceChildren();
+  document.getElementById('hunt-dialog').showModal();
+  loadHunt();
+}
+
+document.getElementById('hunt-refresh').addEventListener('click', loadHunt);
+for (const id of ['hunt-webroot', 'hunt-splunk', 'hunt-elastic']) {
+  document.getElementById(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); loadHunt(); } });
+}
+document.getElementById('hunt-active').addEventListener('change', loadHunt);
+document.getElementById('hunt-copy').addEventListener('click', (e) => {
+  if (hunt.data) copy(hunt.data.outputs[hunt.tab], e.target);
+});
+document.getElementById('hunt-download').addEventListener('click', () => {
+  if (!hunt.data) return;
+  const blob = new Blob([hunt.data.outputs[hunt.tab]], { type: 'text/plain' });
+  const a = h('a', { href: URL.createObjectURL(blob), download: `emthreat-hunt-${hunt.tab}.${HUNT_FILES[hunt.tab]}` });
+  document.body.append(a); a.click(); a.remove();
+});
+
 // ---------- router ----------
 
 async function route() {
@@ -684,11 +834,13 @@ async function route() {
   const hash = location.hash || '#/stack';
   const [, page, ...rest] = hash.split('/');
   for (const a of document.querySelectorAll('nav a')) a.classList.toggle('active', a.dataset.nav === page || (page === 'software' && a.dataset.nav === 'software'));
+  if (page !== 'search') document.getElementById('search-input').value = '';
   let el;
   try {
     if (page === 'software' && rest.length) el = await viewDetail(decodeURIComponent(rest.join('/')));
     else if (page === 'software') el = viewSoftware();
     else if (page === 'unmapped') el = await viewUnmapped();
+    else if (page === 'search') el = await viewSearch(decodeURIComponent(rest.join('/')));
     else el = viewStack();
   } catch (err) {
     el = h('div', { class: 'empty error' }, `Something went wrong: ${err.message}`);
