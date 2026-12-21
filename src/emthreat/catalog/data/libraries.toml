@@ -9,6 +9,10 @@ description = "A PHPUnit copy left in a public vendor/ folder allows remote code
   [[family.fingerprint]]
   path = "vendor/phpunit/"
   confidence = "high"
+  [[family.fingerprint]]
+  path = "vendor/phpunit/phpunit/src/util/php/"
+  confidence = "high"
+  note = "the exploited eval-stdin.php folder"
   [[family.reference]]
   title = "CVE-2017-9841: PHPUnit eval-stdin.php remote code execution"
   url = "https://nvd.nist.gov/vuln/detail/CVE-2017-9841"

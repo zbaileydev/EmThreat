@@ -18,6 +18,8 @@ because the analyst still decides. Four signals, strongest first:
    Vulnerabilities catalog that the catalog does not cover yet, suggesting
    new software (with its exploited CVE count as the reason to care).
 
+5. Shared packs: another team labelled the path (``emthreat share``).
+
 Phishing kits name folders after the brands they imitate ("office365",
 "paypal"), so directory names that equal a brand seen as a phishing target
 in the data, or a vendor with many products (Microsoft, Adobe), are never
@@ -58,7 +60,7 @@ GENERIC = {
 }
 
 
-def suggest(analysis, patterns, kev=None, limit=MAX_SUGGESTIONS):
+def suggest(analysis, patterns, kev=None, limit=MAX_SUGGESTIONS, community=None):
     '''
     Adds "suggestions" to each unmapped pattern dict (as returned by
     Analysis.unmapped) and returns the list. Each suggestion is a dict with
@@ -127,6 +129,24 @@ def suggest(analysis, patterns, kev=None, limit=MAX_SUGGESTIONS):
                       f"on {n} of {len(domains)} domains with this path, other URLs map to "
                       f"{fam.name}", LOW)
 
+        shared = community.lookup(item["pattern"]) if community is not None else None
+        if shared:
+            item["community"] = {"packs": shared["packs"], "domains": shared["domains"]}
+            by_software = defaultdict(list)
+            for label in shared["labels"]:
+                by_software[label["software_id"]].append(label)
+            for sid, labels in by_software.items():
+                sw = catalog.get(sid)
+                packs = len({l["pack"] for l in labels})
+                label_path = min((l["path"] for l in labels), key=len)
+                why = f"labelled {sw.name if sw else sid} in {packs} shared pack(s)"
+                score = min(0.95, 0.75 + 0.05 * packs) if sw else 0.5
+                current = found.get(sid)
+                if current is None or score > current["score"]:
+                    found[sid] = {"software_id": sid, "name": sw.name if sw else sid,
+                                  "kind": sw.kind if sw else "application", "new": sw is None,
+                                  "confidence": HIGH if labels[0]["confidence"] == "high" else LOW,
+                                  "score": round(score, 2), "reason": why, "path": label_path}
         item["suggestions"] = sorted(found.values(), key=lambda s: -s["score"])[:limit]
     return patterns
 

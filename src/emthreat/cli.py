@@ -631,16 +631,28 @@ def watch_main(argv):
     tuning.add_argument('--quiet-hours', metavar="HH:MM-HH:MM", help="Hold alerts in these hours; send them together after.")
     tuning.add_argument('--digest', metavar="HH:MM", help="Send one digest a day at this time instead of as items change ('off' to disable).")
     tuning.add_argument('--timezone', help="IANA time zone for quiet hours and the digest (default UTC).")
+    weekly = parser.add_argument_group("weekly leadership email (defaults from [report] in alerts.toml)")
+    weekly.add_argument('--report-to', action='append', default=[], help="Recipient (repeatable). Needs EMTHREAT_SMTP.")
+    weekly.add_argument('--report-day', help="mon to sun (default mon).")
+    weekly.add_argument('--report-time', metavar="HH:MM", help="Local time (default 08:00).")
+    weekly.add_argument('--report-stack', help="Stack to highlight in the report.")
     window_arg(parser)
     home_arg(parser)
     args = parser.parse_args(argv)
     home = resolve_home(args.home)
+    from .report import ReportError, Schedule
     try:
         dests = destinations(args.notify)
         policy = AlertPolicy.load(home, {"min_domains": args.min_domains, "min_change": args.min_change,
                                          "statuses": args.statuses, "quiet_hours": args.quiet_hours,
                                          "digest": args.digest, "timezone": args.timezone})
-    except AlertError as error:
+        report_values = dict(policy.report)
+        for key, value in (("to", args.report_to), ("day", args.report_day), ("time", args.report_time),
+                           ("stack", args.report_stack)):
+            if value:
+                report_values[key] = value
+        schedule = Schedule.from_values(report_values, policy.tz)
+    except (AlertError, ReportError) as error:
         print(f"emthreat: error: {error}", file=sys.stderr)
         return 2
     stacks = load_stacks(home)
@@ -660,6 +672,8 @@ def watch_main(argv):
     import time
     from datetime import datetime, timezone as tz
     print(f"Alert policy: {policy.describe()}.", file=sys.stderr)
+    if schedule:
+        print(f"Report: {schedule.describe()}.", file=sys.stderr)
     while True:
         if not args.no_ingest:
             from .ingest import run_feeds
@@ -697,9 +711,55 @@ def watch_main(argv):
                             store.triage.record_alert("software", r["id"], now)
         finally:
             store.close()
+        if schedule:
+            _weekly_report(home, analysis, schedule, now, args.dry_run)
         if args.once:
             return 0
         time.sleep(args.interval)
+
+
+def _weekly_report(home, analysis, schedule, now, dry_run=False):
+    '''Sends the weekly leadership email when it is due; remembers when it last went out.'''
+    import json as _json
+    from .dashboard import build
+    from .detections import Detections
+    from .exploits import load_kev
+    from .report import ReportError, default_sender, message, send as send_mail, smtp_settings
+    from .stacks import find_stack
+    path = os.path.join(home, "report_state.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            last = _json.load(fh).get("last_sent")
+    except (OSError, ValueError):
+        last = None
+    if not schedule.due(now, last):
+        return
+    if dry_run:
+        print(f"Would send the weekly report to {', '.join(schedule.to)}.")
+        return
+    store = open_store(home)
+    try:
+        stack = find_stack(load_stacks_safe(home), schedule.stack) if schedule.stack else None
+        board = build(analysis, stack=stack, triage=store.triage, detections=Detections(store.db),
+                      kev=load_kev(home))
+        settings = smtp_settings()
+        send_mail(message(board, schedule.to, default_sender(settings)), settings)
+    except (ReportError, OSError, Exception) as error:   # keep watching; try again next cycle
+        print(f"emthreat: weekly report not sent: {error}", file=sys.stderr)
+        return
+    finally:
+        store.close()
+    with open(path, "w", encoding="utf-8") as fh:
+        _json.dump({"last_sent": now.isoformat()}, fh)
+    print(f"Sent the weekly report to {', '.join(schedule.to)}.")
+
+
+def load_stacks_safe(home):
+    from .stacks import load_stacks
+    try:
+        return load_stacks(home)
+    except Exception:
+        return []
 
 
 SUBCOMMANDS = {
@@ -973,6 +1033,8 @@ def import_main(argv):
 
 SUBCOMMANDS.update({"serve": serve_main, "users": users_main, "triage": triage_main,
                     "brief": brief_main})
+from .commands import COMMANDS as _PHASE3  # noqa: E402  (needs the helpers above)
+SUBCOMMANDS.update(_PHASE3)
 
 
 def main(argv=None):

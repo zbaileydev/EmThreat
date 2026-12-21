@@ -26,6 +26,12 @@ from ..search import SearchError, search
 from ..stacks import find_stack, load_stacks, save_stacks
 from ..suggest import suggest
 from ..views import load_views, save_views
+from .. import dashboard as dash
+from ..detections import PLATFORMS as DETECTION_PLATFORMS, DetectionError, Detections
+from ..detections import coverage as detection_coverage
+from ..kits import KitError, KitFiles, clusters as kit_clusters, file_hashes
+from ..lag import lags as lag_rows, software_lag, summary as lag_summary
+from ..share import DEFAULT_K as SHARE_K, Community, ShareError, build_pack as build_share_pack
 from ..store import FORMATS, Store, decode_bytes, guess_format
 
 try:
@@ -57,6 +63,10 @@ class State:
         self._cache = {}
         self._kev = None
         self._kev_key = None
+        self.detections = Detections(self.store.db)
+        self.kit_files = KitFiles(self.store.db)
+        self.community = Community(self.store.db)
+        self._kits = (None, None)
 
     def kev(self):
         '''The saved KEV catalog (reloaded when the file changes), or None.'''
@@ -94,6 +104,14 @@ class State:
                                              merge=True)
                 self._cache[key] = Analysis(records, catalog, window_days=window)
             return self._cache[key]
+
+    def kits(self, analysis):
+        '''Kit clusters for an analysis, cached until the data or kit files change.'''
+        files = self.kit_files.list()
+        key = (id(analysis), len(files), files[0]["id"] if files else None)
+        if self._kits[0] != key:
+            self._kits = (key, kit_clusters(analysis, files))
+        return self._kits[1]
 
     # ---- stacks --------------------------------------------------------
 
@@ -340,7 +358,11 @@ def create_app(home=None, auth=False, secure_cookies=False):
             "cves": cve_links(sw),
             "disclosed": earliest_reference(sw),
             "kev_info": kev.info() if kev else None,
+            "lag": software_lag(analysis, software_id, kev),
         }
+        detail["detections"] = state.detections.list(software_id)
+        if sw is not None and not sw.is_family:
+            detail["detections"] += [d for d in state.detections.list(sw.family) if d["covers_children"]]
         return detail
 
     @app.get("/api/unmapped")
@@ -352,7 +374,7 @@ def create_app(home=None, auth=False, secure_cookies=False):
         for p in patterns:
             status = triaged.get(p["pattern"])
             p["triage"] = {"status": status[0], "owner": status[1]} if status else None
-        return {"patterns": suggest(analysis, patterns, state.kev())}
+        return {"patterns": suggest(analysis, patterns, state.kev(), community=state.community)}
 
     @app.get("/api/search")
     def run_search(q: str = "", source: str = "", window: int = WINDOW_DAYS, threat: str = "",
@@ -535,6 +557,187 @@ def create_app(home=None, auth=False, secure_cookies=False):
         except CatalogError as error:
             raise HTTPException(400, str(error))
         return {"software_id": saved}
+
+    # ---- phase 3: dashboard, report, kits, detections, lag, sharing -------------------
+
+    def board(start, end, stack, source="", threat=""):
+        analysis = state.analysis(source, WINDOW_DAYS, threat)
+        picked = find_stack(state.stacks(), stack) if stack else None
+        if stack and picked is None:
+            raise HTTPException(404, f"no stack named {stack}")
+        try:
+            return dash.build(analysis, start or None, end or None, picked, state.store.triage,
+                              state.detections, state.kev())
+        except dash.DashboardError as error:
+            raise HTTPException(400, str(error))
+
+    @app.get("/api/dashboard")
+    def get_dashboard(start: str = Query("", alias="from"), end: str = Query("", alias="to"),
+                      stack: str = "", source: str = "", threat: str = ""):
+        return board(start, end, stack, source, threat)
+
+    @app.get("/api/dashboard/{key}.png")
+    def dashboard_png(key: str, start: str = Query("", alias="from"), end: str = Query("", alias="to"),
+                      stack: str = "", source: str = "", threat: str = "", scale: int = 1):
+        try:
+            c = dash.chart(board(start, end, stack, source, threat), key)
+        except dash.DashboardError as error:
+            raise HTTPException(404, str(error))
+        return Response(dash.png(c, dpi=110 * max(1, min(scale, 3))), media_type="image/png",
+                        headers={"Content-Disposition": f'inline; filename="emthreat-{key}.png"'})
+
+    @app.get("/api/dashboard.pdf")
+    def dashboard_pdf(start: str = Query("", alias="from"), end: str = Query("", alias="to"),
+                      stack: str = "", source: str = "", threat: str = ""):
+        b = dash.brief(board(start, end, stack, source, threat))
+        return Response(b.pdf(), media_type="application/pdf",
+                        headers={"Content-Disposition": 'attachment; filename="emthreat-dashboard.pdf"'})
+
+    @app.get("/api/dashboard.md")
+    def dashboard_md(start: str = Query("", alias="from"), end: str = Query("", alias="to"),
+                     stack: str = "", source: str = "", threat: str = ""):
+        b = dash.brief(board(start, end, stack, source, threat))
+        return PlainTextResponse(b.markdown(), media_type="text/markdown", headers={
+            "Content-Disposition": 'attachment; filename="emthreat-dashboard.md"'})
+
+    @app.get("/api/report")
+    def report_settings():
+        import os
+        from ..alerts import AlertError, AlertPolicy
+        from ..report import ReportError, Schedule
+        try:
+            policy = AlertPolicy.load(state.home)
+            schedule = Schedule.from_values(policy.report, policy.tz)
+        except (AlertError, ReportError) as error:
+            return {"schedule": None, "error": str(error), "smtp": bool(os.environ.get("EMTHREAT_SMTP"))}
+        return {"schedule": schedule.describe() if schedule else None,
+                "to": schedule.to if schedule else [], "error": None,
+                "smtp": bool(os.environ.get("EMTHREAT_SMTP"))}
+
+    @app.post("/api/report/send")
+    def report_send(body: dict = Body(...)):
+        from ..report import ReportError, default_sender, message, send, smtp_settings
+        to = [str(t).strip() for t in (body.get("to") or []) if str(t).strip()]
+        if not to or any("@" not in t for t in to) or len(to) > 50:
+            raise HTTPException(400, "give one or more email addresses")
+        try:
+            settings = smtp_settings()
+            msg = message(board(body.get("from") or "", body.get("to_date") or "", body.get("stack") or ""),
+                          to, default_sender(settings))
+            send(msg, settings)
+        except ReportError as error:
+            raise HTTPException(400, str(error))
+        except Exception as error:      # smtplib, socket and ssl errors
+            raise HTTPException(502, f"could not send: {error}")
+        return {"sent": to}
+
+    @app.get("/api/kits")
+    def list_kits(source: str = "", window: int = WINDOW_DAYS, threat: str = ""):
+        analysis = state.analysis(source, window, threat)
+        found = state.kits(analysis)
+        statuses = state.store.triage.statuses("kit")
+        out = []
+        for c in found:
+            status = statuses.get(c["id"])
+            out.append(dict(c, triage={"status": status[0], "owner": status[1]} if status else None))
+        return {"kits": out, "files": len(state.kit_files.list())}
+
+    @app.get("/api/kits/{kit_id}")
+    def get_kit(kit_id: str, source: str = "", window: int = WINDOW_DAYS, threat: str = ""):
+        for c in state.kits(state.analysis(source, window, threat)):
+            if c["id"] == kit_id:
+                return c
+        raise HTTPException(404, f"no kit cluster {kit_id}")
+
+    @app.post("/api/kits/files")
+    async def add_kit_file(url: str = Form(...), file: UploadFile = File(None), md5: str = Form(""),
+                           sha256: str = Form(""), request: Request = None):
+        try:
+            if file is not None:
+                data = await file.read(MAX_UPLOAD_BYTES + 1)
+                if len(data) > MAX_UPLOAD_BYTES:
+                    raise HTTPException(413, "file too large")
+                md5, sha256 = file_hashes(data)
+                state.kit_files.add(url, md5, sha256, file.filename or "", len(data), "upload", who(request))
+            else:
+                state.kit_files.add(url, md5, sha256, "", None, "manual", who(request))
+        except KitError as error:
+            raise HTTPException(400, str(error))
+        return {"md5": md5, "sha256": sha256}
+
+    @app.get("/api/detections")
+    def list_detections(software: str = ""):
+        return {"detections": state.detections.list(software or None), "platforms": list(DETECTION_PLATFORMS)}
+
+    @app.post("/api/detections")
+    def add_detection(request: Request, body: dict = Body(...)):
+        try:
+            item = state.detections.add(body.get("software_id"), body.get("name"), body.get("platform"),
+                                        body.get("reference") or "", bool(body.get("covers_children")),
+                                        body.get("deployed_at") or None, who(request), body.get("notes") or "")
+        except DetectionError as error:
+            raise HTTPException(400, str(error))
+        return {"detection": item}
+
+    @app.delete("/api/detections/{detection_id}")
+    def remove_detection(detection_id: int):
+        try:
+            state.detections.remove(detection_id)
+        except DetectionError as error:
+            raise HTTPException(404, str(error))
+        return {"ok": True}
+
+    @app.get("/api/coverage")
+    def get_coverage(stack: str = "", source: str = "", window: int = WINDOW_DAYS, threat: str = ""):
+        picked = find_stack(state.stacks(), stack) if stack else None
+        return detection_coverage(state.analysis(source, window, threat), state.detections,
+                                  picked["software"] if picked else None)
+
+    @app.get("/api/lag")
+    def get_lag(software: list = Query(default=[]), source: str = "", threat: str = ""):
+        rows = lag_rows(state.analysis(source, WINDOW_DAYS, threat), state.kev(), ids=software or None)
+        return {"rows": rows, "summary": lag_summary(rows)}
+
+    @app.get("/api/share/packs")
+    def share_packs():
+        return {"packs": state.community.packs(), "default_k": SHARE_K}
+
+    @app.get("/api/share/export")
+    def share_export(k: int = SHARE_K, days: int = 90, producer: str = "", labels: bool = True,
+                     kits: bool = True):
+        from datetime import timedelta
+        analysis = state.analysis("", WINDOW_DAYS, "")
+        since = analysis.as_of - timedelta(days=max(1, days)) if analysis.as_of else None
+        user = [{"path": fp.path, "software_id": fp.family, "confidence": fp.confidence}
+                for fp in analysis.catalog.fingerprints if fp.user_defined] if labels else []
+        try:
+            pack = build_share_pack(analysis, since=since, k=k, producer=producer, labels=user, kits=kits)
+        except ShareError as error:
+            raise HTTPException(400, str(error))
+        import json as _json
+        return Response(_json.dumps(pack, indent=1), media_type="application/json",
+                        headers={"Content-Disposition": f'attachment; filename="{pack["id"]}.json"'})
+
+    @app.post("/api/share/import")
+    async def share_import(file: UploadFile = File(...)):
+        import json as _json
+        data = await file.read(20 * 1024 * 1024 + 1)
+        if len(data) > 20 * 1024 * 1024:
+            raise HTTPException(413, "pack too large")
+        try:
+            pack = state.community.add(_json.loads(data.decode("utf-8")))
+        except (ShareError, ValueError, UnicodeDecodeError) as error:
+            raise HTTPException(400, f"not a valid pack: {error}")
+        return {"pack": {"id": pack["id"], "patterns": len(pack["patterns"]), "labels": len(pack["labels"])},
+                "packs": state.community.packs()}
+
+    @app.delete("/api/share/packs/{pack_id}")
+    def share_remove(pack_id: str):
+        try:
+            state.community.remove(pack_id)
+        except ShareError as error:
+            raise HTTPException(404, str(error))
+        return {"packs": state.community.packs()}
 
     @app.get("/")
     def index():

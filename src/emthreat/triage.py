@@ -22,7 +22,7 @@ import re
 from datetime import datetime, timezone
 
 STATUSES = ("new", "investigating", "benign", "actioned")
-KINDS = ("software", "path", "indicator")
+KINDS = ("software", "path", "indicator", "kit")
 MAX_NOTES = 10000
 MAX_TAGS = 20
 _TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,39}")

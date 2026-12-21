@@ -255,3 +255,22 @@ details.menu[open] > .menu-body { position: absolute; right: 0; z-index: 8; back
 .grid3 { display: grid; grid-template-columns: 1fr 1fr 140px; gap: 10px; }
 dialog.login::backdrop { background: var(--page); }
 dialog h3 { font-size: 14px; margin: 16px 0 4px; }
+
+/* phase 3: dashboard, kits, detections */
+a.button { display: inline-block; padding: 6px 12px; border-radius: 6px; background: var(--accent, #257de0); color: #fff; text-decoration: none; font-size: 13px; }
+a.button.ghost { background: transparent; color: var(--ink); border: 1px solid var(--border); }
+a.button.small { padding: 3px 10px; font-size: 12px; }
+.chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(640px, 1fr)); gap: 12px; }
+.chart-card img { max-width: 960px; }
+.chart-card { margin: 0; }
+.chart-card img { width: 100%; height: auto; display: block; }
+.chart-table { flex: 1; }
+.chart-table table { font-size: 12px; }
+.lag { background: var(--surface); border-left: 3px solid var(--border); padding: 6px 10px; }
+.samples { font-size: 12px; padding-left: 18px; overflow-wrap: anywhere; }
+.kit-file { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.kit-file label { display: flex; flex-direction: column; font-size: 12px; gap: 2px; }
+.card .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+dialog .card .row label.inline { display: inline-flex; margin: 0; }
+dialog .card .row label.inline > input { display: inline-block; width: auto; margin: 0; }
+h1 .mono { font-size: 0.85em; }

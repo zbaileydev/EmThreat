@@ -29,6 +29,10 @@ services:
     environment:
       # Space separated slack:URL teams:URL webhook:URL
       EMTHREAT_NOTIFY: ${EMTHREAT_NOTIFY:-}
+      # Weekly leadership email: set [report] in alerts.toml, plus
+      # smtp://user:password@mail.example.com:587 and the sender address.
+      EMTHREAT_SMTP: ${EMTHREAT_SMTP:-}
+      EMTHREAT_MAIL_FROM: ${EMTHREAT_MAIL_FROM:-}
     volumes:
       - emthreat-data:/data
     depends_on:

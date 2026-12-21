@@ -119,6 +119,7 @@ class AlertPolicy:
     digest_at: object = None
     tz: object = timezone.utc
     notes: list = field(default_factory=list)
+    report: dict = field(default_factory=dict)      # the [report] table, read by report.Schedule
 
     @classmethod
     def load(cls, home, overrides=None):
@@ -131,8 +132,13 @@ class AlertPolicy:
                     values = tomllib.load(fh)
             except (OSError, tomllib.TOMLDecodeError) as error:
                 raise AlertError(f"{path}: {error}") from None
+        report = values.pop("report", {})
+        if not isinstance(report, dict):
+            raise AlertError("[report] in alerts.toml must be a table")
         values.update({k: v for k, v in (overrides or {}).items() if v not in (None, "", [])})
-        return cls.from_values(values)
+        policy = cls.from_values(values)
+        policy.report = report
+        return policy
 
     @classmethod
     def from_values(cls, values):

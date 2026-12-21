@@ -159,12 +159,12 @@ function renderUser() {
   const sess = app.session;
   if (!sess || !sess.auth || !sess.user) { box.hidden = true; return; }
   box.hidden = false;
-  box.replaceChildren(h('span', {}, `${sess.user.name} · ${sess.user.role}`),
+  box.replaceChildren(...[h('span', {}, `${sess.user.name} · ${sess.user.role}`),
     isAdmin() ? h('button', { type: 'button', class: 'ghost small', onclick: openUsers }, 'Users') : null,
     h('button', { type: 'button', class: 'ghost small', onclick: async () => {
       await fetch('/api/logout', { method: 'POST' });
       location.reload();
-    } }, 'Sign out'));
+    } }, 'Sign out')].filter(Boolean));
 }
 
 function showLogin() {
@@ -278,7 +278,7 @@ function triagePanel(kind, key, title) {
         holder.replaceWith(triagePanel(kind, key, title));
       } catch (err) { msg.className = 'error'; msg.textContent = err.message; save.disabled = false; }
     } }, 'Save decision');
-    holder.replaceChildren(
+    holder.replaceChildren(...[
       h('div', { class: 'toolbar', style: 'margin-top:0' }, h('h2', { style: 'margin:0' }, 'Team decision'), r.item ? triageChip(r.item) : null, h('span', { class: 'spacer' }),
         r.item ? h('span', { class: 'muted' }, `Updated ${ago(r.item.updated_at)}${r.item.updated_by ? ' by ' + r.item.updated_by : ''}`) : h('span', { class: 'muted' }, 'Not triaged yet')),
       h('div', { class: 'triage-panel' },
@@ -289,7 +289,7 @@ function triagePanel(kind, key, title) {
         h('label', { class: 'full' }, 'Notes', notes),
         h('div', { class: 'row' }, save, msg, ro ? h('span', { class: 'muted' }, 'Viewers cannot change triage.') : null)),
       r.history.length ? h('details', {}, h('summary', { class: 'muted' }, `History (${r.history.length})`),
-        h('ul', { class: 'history' }, r.history.map((e) => h('li', {}, `${day(e.at)} ${new Date(e.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} · ${e.by || '?'} · ${historyText(e)}`)))) : null);
+        h('ul', { class: 'history' }, r.history.map((e) => h('li', {}, `${day(e.at)} ${new Date(e.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} · ${e.by || '?'} · ${historyText(e)}`)))) : null].filter(Boolean));
   })();
   return holder;
 }
@@ -300,17 +300,18 @@ async function viewTriage() {
   const r = await api('/api/triage?' + qs.toString());
   const link = (i) => i.kind === 'software' ? h('a', { href: '#/software/' + encodeURIComponent(i.key) }, catalogName(i.key))
     : i.kind === 'indicator' ? h('a', { href: '#/search/' + encodeURIComponent(i.key) }, h('span', { class: 'mono' }, i.key))
+      : i.kind === 'kit' ? h('a', { href: '#/kits/' + encodeURIComponent(i.key) }, h('span', { class: 'mono' }, i.key))
       : h('span', { class: 'mono' }, '/' + i.key);
   const sel = (key, options, label) => h('select', { onchange: (e) => { f[key] = e.target.value; route(); } },
     h('option', { value: '' }, label), options.map((o) => h('option', { value: o, selected: f[key] === o }, o)));
   const cov = r.coverage;
   return h('div', {},
     h('h1', {}, 'Triage'),
-    h('p', { class: 'muted' }, 'What the team decided about software, paths and indicators. Benign hosts and IPs are left out of exports; benign software is not alerted again.'),
+    h('p', { class: 'muted' }, 'What the team decided about software, paths, indicators and kit clusters. Benign hosts and IPs are left out of exports; benign software is not alerted again.'),
     h('div', { class: 'tiles' }, r.statuses.map((x) => tile(r.counts[x] || 0, TRIAGE_TEXT[x].toLowerCase())),
       h('div', { class: 'tile' }, h('div', { class: 'value' }, cov.alerted ? `${Math.round(cov.share * 100)}%` : '—'),
         h('div', { class: 'label' }, cov.alerted ? `of ${num(cov.alerted)} alerted items have a decision (target 80%)` : 'alerted items with a decision; none alerted yet'))),
-    h('div', { class: 'toolbar' }, sel('status', r.statuses, 'Any status'), sel('kind', ['software', 'path', 'indicator'], 'Any kind'),
+    h('div', { class: 'toolbar' }, sel('status', r.statuses, 'Any status'), sel('kind', ['software', 'path', 'indicator', 'kit'], 'Any kind'),
       h('input', { type: 'search', placeholder: 'Owner', value: f.owner, onchange: (e) => { f.owner = e.target.value.trim(); route(); } }),
       h('span', { class: 'spacer' }), h('span', { class: 'muted' }, `${num(r.items.length)} items`)),
     r.items.length ? h('div', { class: 'table-wrap' }, h('table', {},
@@ -713,6 +714,7 @@ async function viewDetail(id) {
           h('td', { class: 'muted', title: e.match === 'name' ? 'The plugin or component name appears in the KEV entry; confirm it is the same software' : 'Tied in the catalog' }, e.match === 'name' ? 'Name only' : 'Catalog'))))))]
       : h('p', { class: 'muted' }, ex.kev_info ? 'No known exploited CVEs in CISA KEV for this software.' : 'CISA KEV has not been downloaded yet. ',
         ex.kev_info ? null : h('button', { class: 'small ghost', onclick: () => openFeeds(true) }, 'Get KEV')),
+    lagText(ex.lag),
     otherCves.length ? h('p', {}, 'Other CVEs from the catalog: ', otherCves.flatMap((c, i) => [i ? ', ' : '', h('a', { href: c.url, target: '_blank', rel: 'noopener noreferrer', class: 'mono' }, c.cve)])) : null);
   return h('div', {},
     h('p', {}, h('a', { href: '#/software' }, '← All software'), d.parent ? [' · ', h('a', { href: '#/software/' + encodeURIComponent(d.parent) }, catalogName(d.parent))] : null),
@@ -731,6 +733,7 @@ async function viewDetail(id) {
       h('p', { class: 'muted' }, `First seen ${day(d.first_seen)}, last seen ${day(d.last_seen)}.`)),
     exploits,
     triagePanel('software', d.id, d.name),
+    detectionPanel(d),
     refs.length ? [h('h2', {}, 'References'), h('ul', { class: 'refs' }, refs)] : null,
     d.children_rows.length ? [h('h2', {}, 'Plugins, themes and components'), softwareTable(d.children_rows, d.weeks, { stack, showFamily: false, compact: true })] : null,
     h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0' }, 'Paths seen'), h('span', { class: 'spacer' }), btnRegex, btnList),
@@ -787,11 +790,12 @@ async function viewUnmapped() {
       h('label', {}, h('input', { type: 'checkbox', checked: showBenign, onchange: (e) => { app.unmappedShowBenign = e.target.checked; route(); } }),
         ` Show paths triaged benign${hiddenBenign ? ` (${hiddenBenign})` : ''}`),
       h('span', { class: 'spacer' }), h('span', { class: 'muted' }, `${num(rows.length)} paths`),
+      h('button', { class: 'ghost small', onclick: () => openShare().catch((err) => toast(err.message)) }, 'Share with other teams…'),
       h('button', { class: 'ghost small', onclick: () => download('emthreat-unmapped.csv', [['pattern', 'domains', 'urls', 'urls_in_window'], ...rows.map((r) => [r.pattern, r.domains, r.urls, r.recent_urls])]) }, 'Export CSV')),
     rows.length ? h('div', { class: 'table-wrap' }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', {}, 'Path'), h('th', { class: 'num' }, 'Domains'), h('th', { class: 'num' }, 'URLs'), h('th', { class: 'num' }, 'URLs in window'), h('th', {}, 'Examples'), h('th', {}, 'Suggested software'), h('th', {}, 'Triage'), h('th', {}, ''))),
       h('tbody', {}, rows.map((r) => h('tr', {},
-        h('td', { class: 'mono' }, '/' + r.pattern),
+        h('td', { class: 'mono' }, '/' + r.pattern, r.community && r.community.packs ? h('div', { class: 'muted', style: 'font-family:inherit' }, `Other teams: ${num(r.community.domains)} domains in ${r.community.packs} pack(s)`) : null),
         h('td', { class: 'num' }, num(r.domains)),
         h('td', { class: 'num' }, num(r.urls)),
         h('td', { class: 'num' }, num(r.recent_urls)),
@@ -1364,7 +1368,7 @@ document.addEventListener('keydown', (e) => {
   const now = Date.now();
   if (pendingG && now - pendingG < 1200) {
     pendingG = 0;
-    const to = { s: '#/stack', a: '#/software', u: '#/unmapped', t: '#/triage' }[e.key];
+    const to = { s: '#/stack', a: '#/software', u: '#/unmapped', t: '#/triage', d: '#/dashboard', k: '#/kits' }[e.key];
     if (to) { e.preventDefault(); location.hash = to; }
     return;
   }
@@ -1375,6 +1379,237 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'v') { e.preventDefault(); openViews(); }
   else if (e.key === 'h' && app.pageHunt) { e.preventDefault(); app.pageHunt(); }
 });
+
+// ---------- leadership dashboard ----------
+
+function dashQuery(extra) {
+  const f = app.dash || (app.dash = { from: '', to: '', stack: app.stackName || '' });
+  const p = new URLSearchParams();
+  if (f.from) p.set('from', f.from);
+  if (f.to) p.set('to', f.to);
+  if (f.stack) p.set('stack', f.stack);
+  if (app.source) p.set('source', app.source);
+  if (app.threat) p.set('threat', app.threat);
+  for (const [k, v] of Object.entries(extra || {})) p.set(k, v);
+  return p.toString();
+}
+
+function chartCard(c) {
+  const src = `/api/dashboard/${c.key}.png?` + dashQuery({ scale: 2 });
+  const table = h('div', { class: 'table-wrap' }, h('table', {},
+    h('thead', {}, h('tr', {}, c.columns.map((x) => h('th', {}, x)))),
+    h('tbody', {}, (c.rows || []).map((r) => h('tr', {}, r.map((v) => h('td', {}, v === true ? 'yes' : v === false ? '' : v === null ? '—' : typeof v === 'number' ? num(v) : v)))))));
+  return h('div', { class: 'card chart-card' },
+    h('img', { src, alt: c.title, loading: 'lazy', width: 880 }),
+    h('div', { class: 'toolbar', style: 'margin:4px 0 0' },
+      h('details', { class: 'chart-table' }, h('summary', { class: 'muted' }, 'Numbers behind this chart'), table),
+      h('span', { class: 'spacer' }),
+      h('a', { class: 'button ghost small', href: `/api/dashboard/${c.key}.png?` + dashQuery({ scale: 2 }), download: `emthreat-${c.key}.png` }, 'PNG')));
+}
+
+async function viewDashboard() {
+  if (!app.state.summary.urls) return emptyData();
+  const f = app.dash || (app.dash = { from: '', to: '', stack: app.stackName || '' });
+  let b, rep;
+  try { [b, rep] = await Promise.all([api('/api/dashboard?' + dashQuery()), api('/api/report')]); } catch (err) {
+    return h('div', { class: 'empty error' }, err.message);
+  }
+  const set = (key) => (e) => { f[key] = e.target.value; route(); };
+  const hd = b.headline;
+  const to = h('input', { type: 'email', multiple: true, placeholder: 'name@example.com, …', value: (rep.to || []).join(', '), size: 32 });
+  const sendMsg = h('span', { class: 'muted' });
+  const send = h('button', { class: 'small', disabled: !canWrite() || !rep.smtp, title: rep.smtp ? '' : 'Set EMTHREAT_SMTP on the server to send mail', onclick: async () => {
+    const list = to.value.split(/[,;\s]+/).filter(Boolean);
+    if (!list.length) { sendMsg.className = 'error'; sendMsg.textContent = 'Add at least one address.'; return; }
+    send.disabled = true; sendMsg.className = 'muted'; sendMsg.textContent = 'Sending…';
+    try {
+      await api('/api/report/send', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ to: list, from: f.from, to_date: f.to, stack: f.stack }) });
+      sendMsg.textContent = `Sent to ${list.join(', ')}.`;
+    } catch (err) { sendMsg.className = 'error'; sendMsg.textContent = err.message; }
+    send.disabled = false;
+  } }, 'Email now');
+  const groups = [['What is being attacked', ['top_software', 'stack_trend', 'change', 'lag']],
+    ['Where it is hosted', ['hosting_asn', 'hosting_country']],
+    ['How fast we respond', ['triage_time', 'triage_outcomes', 'detection']],
+    ['Data quality', ['feeds', 'mapping']]];
+  const byKey = Object.fromEntries(b.charts.map((c) => [c.key, c]));
+  return h('div', {},
+    h('h1', {}, 'Dashboard'),
+    h('p', { class: 'muted' }, 'What is being attacked, does it touch us, and how fast do we respond. Each chart title states its finding; feeds and dates are under each chart. Your stack is blue, everything else grey.'),
+    h('div', { class: 'toolbar' },
+      h('label', {}, 'From ', h('input', { type: 'date', value: f.from || b.from, onchange: set('from') })),
+      h('label', {}, 'To ', h('input', { type: 'date', value: f.to || b.to, onchange: set('to') })),
+      h('label', {}, 'Stack ', h('select', { onchange: set('stack') }, h('option', { value: '' }, 'None'),
+        app.state.stacks.map((s) => h('option', { value: s.name, selected: s.name === f.stack }, s.name)))),
+      h('span', { class: 'spacer' }),
+      h('a', { class: 'button ghost small', href: '/api/dashboard.pdf?' + dashQuery(), download: 'emthreat-dashboard.pdf' }, 'PDF'),
+      h('a', { class: 'button ghost small', href: '/api/dashboard.md?' + dashQuery(), download: 'emthreat-dashboard.md' }, 'Markdown')),
+    h('div', { class: 'tiles' },
+      tile(hd.domains, `compromised domains, ${day(b.from)} to ${day(b.to)}`),
+      hd.stack_domains !== null ? tile(hd.stack_domains, `ran software in stack ${b.stack}`) : null,
+      h('div', { class: 'tile' }, h('div', { class: 'value' }, hd.mapped_pct === null ? '—' : `${hd.mapped_pct}%`), h('div', { class: 'label' }, 'of URLs mapped to known software'))),
+    h('div', { class: 'card' },
+      h('div', { class: 'toolbar', style: 'margin:0' }, h('strong', {}, 'Weekly email'), h('span', { class: 'muted' },
+        rep.schedule ? `Scheduled: ${rep.schedule}.` : 'Not scheduled. Add a [report] table to alerts.toml (day, time, to) and run emthreat watch.'),
+        h('span', { class: 'spacer' }), to, send),
+      sendMsg.textContent || !rep.smtp ? h('p', { class: 'muted', style: 'margin:6px 0 0' }, rep.smtp ? '' : 'Sending needs EMTHREAT_SMTP on the server. ', sendMsg) : sendMsg),
+    groups.flatMap(([title, keys]) => {
+      const cs = keys.map((k) => byKey[k]).filter(Boolean);
+      return cs.length ? [h('h2', {}, title), h('div', { class: 'chart-grid' }, cs.map(chartCard))] : [];
+    }));
+}
+
+// ---------- kit clusters ----------
+
+async function viewKits() {
+  if (!app.state.summary.urls) return emptyData();
+  const r = await api('/api/kits?' + params());
+  const host = (k) => k.hosting.length ? k.hosting.slice(0, 2).map((x) => x.name).join(', ') : h('span', { class: 'muted' }, 'no known software');
+  return h('div', {},
+    h('h1', {}, 'Phishing-kit clusters'),
+    h('p', { class: 'muted' }, 'Sites grouped by the kit’s own folder tree (the path after the compromised software, with random parts as *) and by kit file hashes. Sites in one cluster likely run the same kit, which can point to one actor. Confirm a cluster by hand under Team decision.'),
+    h('div', { class: 'toolbar' }, h('span', { class: 'muted' }, `${num(r.kits.length)} clusters, ${num(r.files)} kit file hash(es) recorded`)),
+    r.kits.length ? h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Kit signature', 'Domains', `Last ${app.window} days`, 'First seen', 'Last seen', 'Runs on', 'Targets', 'Hashes', 'Triage'].map((x, i) => h('th', { class: [1, 2].includes(i) ? 'num' : '' }, x)))),
+      h('tbody', {}, r.kits.map((k) => h('tr', {},
+        h('td', { class: 'mono' }, h('a', { href: '#/kits/' + k.id }, '/' + k.signature), k.new ? [' ', statusChip('new')] : null),
+        h('td', { class: 'num' }, num(k.domains)), h('td', { class: 'num' }, num(k.recent_domains)),
+        h('td', {}, day(k.first_seen)), h('td', {}, day(k.last_seen)), h('td', {}, host(k)),
+        h('td', {}, k.targets.slice(0, 2).map((t) => t.target).join(', ')),
+        h('td', { class: 'num' }, k.hashes.length || ''), h('td', {}, triageChip(k.triage)))))))
+      : h('div', { class: 'empty' }, h('p', {}, 'No kit clusters yet.'), h('p', { class: 'hint' }, 'A cluster needs the same kit path on at least 3 domains.')));
+}
+
+async function viewKit(id) {
+  let k;
+  try { k = await api(`/api/kits/${encodeURIComponent(id)}?` + params()); } catch (err) {
+    return h('div', { class: 'empty' }, h('h1', {}, 'Cluster not found'), h('p', {}, err.message), h('p', {}, h('a', { href: '#/kits' }, '← All kits')));
+  }
+  const weeks = Object.keys(k.weekly);
+  const form = h('form', { class: 'kit-file' },
+    h('label', {}, 'Found at URL', h('input', { name: 'url', required: true, placeholder: 'http://…/kit.zip', size: 40 })),
+    h('label', {}, 'Kit file', h('input', { type: 'file', name: 'file' })),
+    h('label', {}, 'or MD5', h('input', { name: 'md5', size: 34, pattern: '[0-9a-fA-F]{32}' })),
+    h('button', { type: 'submit', class: 'small' }, 'Add hash'));
+  const msg = h('span', { class: 'muted' });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const data = new FormData(form);
+    if (!data.get('file') || !data.get('file').size) data.delete('file');
+    try { const r = await api('/api/kits/files', { method: 'POST', body: data }); msg.className = 'muted'; msg.textContent = `Recorded MD5 ${r.md5 || '—'}.`; route(); }
+    catch (err) { msg.className = 'error'; msg.textContent = err.message; }
+  });
+  return h('div', {},
+    h('p', {}, h('a', { href: '#/kits' }, '← All kits')),
+    h('h1', {}, h('span', { class: 'mono' }, '/' + k.signature), k.new ? [' ', statusChip('new')] : null),
+    k.single_software ? h('p', { class: 'lag' }, `Nearly every URL in this cluster sits on ${catalogName(k.single_software)}. These may be that software's own files (an exploit target) rather than a kit dropped on it; check a sample before confirming.`) : null,
+    h('div', { class: 'tiles' }, tile(k.domains, 'domains'), tile(k.urls, 'URLs'), tile(k.recent_domains, `domains in the last ${app.window} days`), tile(k.hashes.length, 'kit file hashes')),
+    weeks.length > 1 ? h('div', { class: 'card' }, h('h2', { style: 'margin-top:0' }, 'Distinct domains per week'), weeklyChart(Object.values(k.weekly), weeks, [])) : null,
+    triagePanel('kit', k.id, '/' + k.signature),
+    h('div', { class: 'cols' },
+      h('div', {}, h('h2', {}, 'Path variants'), simpleTable(['Signature', 'Domains'], k.signatures.map((x) => ['/' + x.signature, x.domains]))),
+      h('div', {}, h('h2', {}, 'Runs on compromised software'), k.hosting.length
+        ? simpleTable(['Software', 'URLs'], k.hosting.map((x) => [h('a', { href: '#/software/' + encodeURIComponent(x.id) }, x.name), x.urls]))
+        : h('p', { class: 'muted' }, 'No catalog software in these URLs: the kit may sit on attacker-registered domains or free hosting.'))),
+    h('div', { class: 'cols' },
+      h('div', {}, h('h2', {}, 'Brands targeted'), k.targets.length ? simpleTable(['Target', 'URLs'], k.targets.map((x) => [pivot(x.target, 'brand:' + x.target), x.urls])) : h('p', { class: 'muted' }, 'The feeds did not include targets.')),
+      h('div', {}, h('h2', {}, 'Hosting networks'), k.networks.length ? simpleTable(['Network', 'Domains'], k.networks.map((x) => [pivot('AS' + x.asn, 'asn:' + x.asn), x.domains])) : h('p', { class: 'muted' }, 'No ASN data.'))),
+    h('h2', {}, 'Kit files'),
+    k.hashes.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['MD5', 'SHA-256', 'File', 'Sites'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, k.hashes.map((x) => h('tr', {}, h('td', { class: 'mono' }, x.md5), h('td', { class: 'mono' }, x.sha256 ? x.sha256.slice(0, 16) + '…' : ''), h('td', {}, x.file_name), h('td', { class: 'num' }, x.sites)))))) :
+      h('p', { class: 'muted' }, 'No kit files recorded. If you download the kit from one of these sites (in a sandbox), add its hash: sites with the same hash join this cluster.'),
+    canWrite() ? h('div', { class: 'card' }, form, msg) : null,
+    h('h2', {}, 'Recent URLs'), h('p', { class: 'muted' }, 'Defanged.'),
+    h('ul', { class: 'mono samples' }, k.samples.map((u) => h('li', {}, defang(u)))),
+    h('p', { class: 'muted' }, `Feeds: ${k.sources.join(', ')}.`));
+}
+
+// ---------- detections and lag on the software page ----------
+
+function lagText(lag) {
+  if (!lag) return null;
+  const parts = [];
+  if (lag.disclosure) {
+    if (lag.lag_days !== null) parts.push(`First attack wave ${day(lag.first_wave)}, ${num(lag.lag_days)} days after disclosure (${day(lag.disclosure)}).`);
+    else if (!lag.history_covers_disclosure) parts.push(`Disclosed ${day(lag.disclosure)}, before the history starts, so the lag to the first wave cannot be measured.`);
+    else parts.push(`Disclosed ${day(lag.disclosure)}; no wave of 3+ domains within a year after.`);
+  }
+  if (lag.kev_added) {
+    if (lag.lead_days !== null) parts.push(lag.lead_days >= 0 ? `The feeds showed a wave ${num(lag.lead_days)} days before CISA KEV listed ${lag.kev_cve}.` : `The wave came ${num(-lag.lead_days)} days after CISA KEV listed ${lag.kev_cve}.`);
+    else parts.push(`No wave within 180 days of its KEV listing (${day(lag.kev_added)}) in the history.`);
+  }
+  return parts.length ? h('p', { class: 'lag' }, h('strong', {}, 'Disclosure to attack. '), parts.join(' ')) : null;
+}
+
+function detectionPanel(d) {
+  const ro = !canWrite();
+  const list = d.detections || [];
+  const name = h('input', { placeholder: 'Rule or search name', required: true, size: 28 });
+  const platform = h('select', {}, ['splunk', 'sentinel', 'elastic', 'sigma', 'yara', 'waf', 'ids', 'other'].map((p) => h('option', { value: p }, p)));
+  const ref = h('input', { placeholder: 'Link or rule id (optional)', size: 24 });
+  const children = h('input', { type: 'checkbox' });
+  const msg = h('span', { class: 'muted' });
+  const add = h('button', { type: 'button', class: 'small', onclick: async () => {
+    if (!name.value.trim()) { msg.className = 'error'; msg.textContent = 'Give the rule a name.'; return; }
+    try {
+      await api('/api/detections', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ software_id: d.id, name: name.value, platform: platform.value, reference: ref.value, covers_children: children.checked }) });
+      toast(`Detection recorded for ${d.name}.`); route();
+    } catch (err) { msg.className = 'error'; msg.textContent = err.message; }
+  } }, 'Record detection');
+  return h('div', { class: 'card' },
+    h('div', { class: 'toolbar', style: 'margin-top:0' }, h('h2', { style: 'margin:0' }, 'Detection coverage'),
+      list.length ? h('span', { class: 'chip t-actioned' }, h('span', { class: 'dot' }), `${list.length} deployed`) : h('span', { class: 'chip t-investigating' }, h('span', { class: 'dot' }), 'No detection')),
+    list.length ? h('ul', {}, list.map((x) => h('li', {}, h('strong', {}, x.name), ` · ${x.platform} · deployed ${day(x.deployed_at)}`,
+      x.software_id !== d.id ? h('span', { class: 'muted' }, ` · from ${catalogName(x.software_id)}`) : null,
+      x.reference ? (safeHref(x.reference) ? [' · ', h('a', { href: x.reference, target: '_blank', rel: 'noopener noreferrer' }, 'link')] : h('span', { class: 'muted mono' }, ` · ${x.reference}`)) : null,
+      !ro && x.software_id === d.id ? h('button', { class: 'ghost small', onclick: async () => { await api(`/api/detections/${x.id}`, { method: 'DELETE' }); route(); } }, 'Remove') : null)))
+      : h('p', { class: 'muted' }, 'Record the SIEM search, Sigma or YARA rule, or WAF rule you deployed for this software, so the Dashboard can show where detection gaps are.'),
+    ro ? null : h('div', { class: 'row' }, name, platform, ref, d.parent ? null : h('label', { class: 'inline', title: 'A rule for the whole platform that also catches its plugins or components' }, children, ' covers plugins and components'), add, msg));
+}
+
+// ---------- community sharing ----------
+
+async function openShare() {
+  let dlg = document.getElementById('share-dialog');
+  if (!dlg) { dlg = h('dialog', { id: 'share-dialog', class: 'wide' }); document.body.append(dlg); }
+  const r = await api('/api/share/packs');
+  const k = h('input', { type: 'number', min: 3, value: r.default_k, style: 'width:5em' });
+  const days = h('input', { type: 'number', min: 1, value: 90, style: 'width:5em' });
+  const producer = h('input', { placeholder: 'Optional team name', maxlength: 80 });
+  const labels = h('input', { type: 'checkbox', checked: true });
+  const kits = h('input', { type: 'checkbox', checked: true });
+  const link = h('a', { class: 'button small' }, 'Download pack');
+  const refresh = () => {
+    const p = new URLSearchParams({ k: k.value, days: days.value, producer: producer.value, labels: labels.checked, kits: kits.checked });
+    link.href = '/api/share/export?' + p.toString(); link.setAttribute('download', 'emthreat-pack.json');
+  };
+  [k, days, producer, labels, kits].forEach((x) => x.addEventListener('input', refresh)); refresh();
+  const file = h('input', { type: 'file', accept: '.json,application/json' });
+  const msg = h('p', { class: 'muted' });
+  const imp = h('button', { type: 'button', class: 'small', disabled: !canWrite(), onclick: async () => {
+    if (!file.files.length) { msg.className = 'error'; msg.textContent = 'Choose a pack file.'; return; }
+    const fd = new FormData(); fd.append('file', file.files[0]);
+    try { const x = await api('/api/share/import', { method: 'POST', body: fd }); msg.className = 'muted'; msg.textContent = `Imported ${x.pack.id}: ${x.pack.patterns} patterns, ${x.pack.labels} labels.`; openShare(); route(); }
+    catch (err) { msg.className = 'error'; msg.textContent = err.message; }
+  } }, 'Import');
+  dlg.replaceChildren(h('form', { method: 'dialog' },
+    h('h2', {}, 'Share with other teams'),
+    h('p', { class: 'muted' }, 'Optional. A pack holds only path patterns seen on at least K domains, with weekly counts and their software, kit signatures, and your path labels. It never holds URLs, hosts, IPs, networks, brands, feed names or triage decisions. Nothing is uploaded: you download the file, read it, and pass it on yourself.'),
+    h('div', { class: 'card' }, h('strong', {}, 'Export'),
+      h('div', { class: 'row' }, h('label', { class: 'inline' }, 'K ', k), h('label', { class: 'inline' }, 'Last ', days, ' days'), producer,
+        h('label', { class: 'inline' }, labels, ' my labels'), h('label', { class: 'inline' }, kits, ' kit signatures'), link)),
+    h('div', { class: 'card' }, h('strong', {}, 'Import a pack'), h('div', { class: 'row' }, file, imp), msg,
+      h('p', { class: 'muted' }, 'Labels from packs appear as suggestions on Unmapped paths; they are never applied on their own.')),
+    r.packs.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['Pack', 'From', 'Period', 'Patterns', 'Labels', 'K', ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, r.packs.map((p) => h('tr', {}, h('td', { class: 'mono' }, p.id), h('td', {}, p.producer || h('span', { class: 'muted' }, 'anonymous')),
+        h('td', {}, `${p.from || '?'} to ${p.to || '?'}`), h('td', { class: 'num' }, p.patterns), h('td', { class: 'num' }, p.labels), h('td', { class: 'num' }, p.k),
+        h('td', {}, canWrite() ? h('button', { type: 'button', class: 'ghost small', onclick: async () => { await api(`/api/share/packs/${encodeURIComponent(p.id)}`, { method: 'DELETE' }); openShare(); route(); } }, 'Remove') : null))))))
+      : h('p', { class: 'muted' }, 'No packs imported.'),
+    h('div', { class: 'actions' }, h('button', { value: 'cancel', class: 'ghost' }, 'Close'))));
+  if (!dlg.open) dlg.showModal();
+}
 
 // ---------- router ----------
 
@@ -1391,6 +1626,9 @@ async function route() {
     else if (page === 'software') el = viewSoftware();
     else if (page === 'unmapped') el = await viewUnmapped();
     else if (page === 'triage') el = await viewTriage();
+    else if (page === 'dashboard') el = await viewDashboard();
+    else if (page === 'kits' && rest.length) el = await viewKit(decodeURIComponent(rest.join('/')));
+    else if (page === 'kits') el = await viewKits();
     else if (page === 'search') el = await viewSearch(decodeURIComponent(rest.join('/')));
     else el = viewStack();
   } catch (err) {

@@ -1,6 +1,6 @@
 ![EmThreat Logo](https://imgur.com/Hv703W4.png)
 
-# About EmThreat 1.9
+# About EmThreat 2.0
 Threat Intelligence tool utilizing a CLI interface to detect emerging threats by analyzing reports from phishing feeds: PhishTank, URLhaus, OpenPhish, PhishStats, and paid feeds such as OpenPhish Premium and urlscan Pro. `emthreat ingest` fetches them directly; files downloaded by hand can be imported too.
 
 The goal of this tool is to quickly analyze the most common paths of phishing websites, which can be used to classify recently vulnerable software and provide immediate warning to security teams before wide-scale attacks are reported.
@@ -8,6 +8,14 @@ The goal of this tool is to quickly analyze the most common paths of phishing we
 This is built off of the amazing research done by [UAB's Center for Cyber Security][(https://www.uab.edu/cas/thecenter/images/Documents/Identifying-Vulnerable-Websites-by-Analysis-of-Common-Strings-in-Phishing-URLs.pdf](https://web.archive.org/web/20170810082219if_/http://www.uab.edu/cas/thecenter/images/Documents/Identifying-Vulnerable-Websites-by-Analysis-of-Common-Strings-in-Phishing-URLs.pdf))
 
 ## Updates
+
+### 2.0
+- **Leadership dashboard.** A *Dashboard* page (and `emthreat dashboard`) with the charts leadership asked for: the most exploited software, the weekly trend for your stack with KEV dates marked, what rose week on week, hosting concentration, feed contribution and overlap, mapping coverage, time from alert to decision, triage outcomes, detection coverage and disclosure-to-attack lag. Each title states its finding, each chart names its feeds and dates, and each can be downloaded as PNG or as part of a PDF.
+- **Weekly email.** `emthreat watch` sends the dashboard by email once a week (a `[report]` table in `alerts.toml`), and `emthreat report` sends or saves one now.
+- **Phishing-kit clustering.** The *Kits* page groups sites by the kit's own folder tree, with random parts ignored, and by kit file hashes you record, to point to common actors. Confirm a cluster by hand with a triage decision.
+- **Disclosure-to-attack tracking.** For each software, the days from disclosure to the first attack wave and how far the wave came before its CISA KEV listing (`emthreat lag`).
+- **Detection coverage.** Record which software has a deployed detection (SIEM search, Sigma, YARA, WAF) and see the gaps among what is trending (`emthreat detections`).
+- **Community sharing (optional).** Export an anonymised pack of path patterns seen on at least K domains, kit signatures and your labels, and import other teams' packs, whose labels show up as suggestions (`emthreat share`). Nothing is uploaded.
 
 ### 1.9
 - **Triage.** Software, unmapped paths and indicators (IPs, hosts, AS numbers) get a status (new, investigating, benign, actioned), an owner, tags and notes, with a full history of who changed what. The *Triage* page lists them with filters and shows how many alerted items got a decision. `emthreat triage list|set|show` does the same from the shell. Hosts and IPs marked benign are left out of exports; software marked benign is not alerted again.
@@ -283,6 +291,75 @@ In the GUI every software page, unmapped path and search result has a *Team deci
 ![Triage page](docs/gui-triage.png)
 
 ![Team decision on a software page](docs/gui-team-decision.png)
+
+## Leadership dashboard and weekly email
+
+```
+emthreat dashboard -o dashboard.pdf --stack "Web team"        # or .md, or --png-dir charts/
+emthreat dashboard --from 2026-10-01 --to 2026-12-31 --json   # the numbers behind every chart
+emthreat report -o weekly.eml --mail-to ciso@example.com      # build the email and open it in a mail client
+emthreat report --send --mail-to ciso@example.com             # send it now
+```
+
+The *Dashboard* page shows the same charts for a date range and a stack, with the numbers behind each chart, PNG downloads and a PDF of the whole page. Your stack is the one accent colour; everything else is grey.
+
+To send it every week, add a `[report]` table to `alerts.toml` and keep `emthreat watch` running (the Docker watcher does):
+
+```toml
+[report]
+day = "mon"
+time = "08:00"           # in the alerts.toml timezone
+to = ["ciso@example.com", "soc-leads@example.com"]
+stack = "Web team"       # optional
+```
+
+Mail goes through the SMTP server in `EMTHREAT_SMTP` (`smtp://user:password@mail.example.com:587` for STARTTLS, `smtps://…:465`, or `smtp://relay:25?tls=off` for an internal relay), from `EMTHREAT_MAIL_FROM`.
+
+![Dashboard](docs/gui-dashboard.png)
+
+## Research: kits, lag, detections and sharing
+
+### Phishing-kit clusters
+
+```
+emthreat kits list                                   # clusters, biggest first
+emthreat kits show kit-0ac7358c98
+emthreat kits hash --url http://site.example/kit.zip kit.zip   # record a kit file you downloaded (in a sandbox)
+emthreat kits import-hashes payloads.csv             # url plus md5 and/or sha256 columns (URLhaus style works)
+emthreat triage set kit kit-0ac7358c98 --status actioned --notes "same kit, same Telegram exfil"
+```
+
+A kit's signature is the part of the path after the compromised software's folder, with hex runs, long numbers and tokens replaced by `*`, so the same kit on a WordPress plugin and a Joomla component lands in one cluster. Signatures that share most of their sites, or share a hashed kit file, merge. A cluster where nearly every URL sits on one plugin is flagged: it may be that plugin's own files rather than a kit.
+
+![Kit clusters](docs/gui-kits.png)
+
+### Disclosure to attack
+
+```
+emthreat lag
+```
+
+For each software with a dated advisory in the catalog or a CISA KEV entry: the first wave (3 or more domains and at least twice the 8 weeks before) after the disclosure, the days that took, and the days between the wave and the KEV listing. Positive means the feeds showed the wave first, which is the lead time EmThreat buys you. A lag is only given when the history reaches back to the disclosure.
+
+### Detection coverage
+
+```
+emthreat detections add phpunit "eval-stdin.php access" --platform sigma --reference sigma/web_phpunit.yml
+emthreat detections add wordpress "plugins/ POST probes" --platform splunk --covers-children
+emthreat detections coverage --stack "Web team"
+```
+
+Every software page has a *Detection coverage* panel to record the same. The dashboard shows trending software with and without a deployed detection.
+
+### Community sharing
+
+```
+emthreat share export -o pack.json -k 5 --days 90     # read it before you pass it on
+emthreat share import their-pack.json
+emthreat share list
+```
+
+A pack holds path patterns seen on at least K distinct domains (default 5, never under 3) with weekly counts and their software, kit signatures, and your path labels. It never holds URLs, hosts, IPs, AS numbers, countries, phishing targets, feed names or triage decisions, and segments that look random or personal are replaced by `*`. Nothing is uploaded; you share the file yourself. Imported labels show up as suggestions on *Unmapped paths*, never applied on their own.
 
 ### Exports and the API
 

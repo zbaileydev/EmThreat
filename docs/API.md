@@ -92,3 +92,28 @@ curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json
 | `POST /api/kev/update` | analyst |
 | `PUT`/`DELETE /api/keys/{feed}` | admin |
 | `GET`/`POST /api/users`, `PUT`/`DELETE /api/users/{name}` | admin |
+
+## Dashboard and the weekly email
+
+| Route | |
+|---|---|
+| `GET /api/dashboard?from=&to=&stack=` | Every chart as data: `key`, `title` (the finding), `caption` (feeds and dates), `columns` and `rows` |
+| `GET /api/dashboard/{key}.png?from=&to=&stack=&scale=` | One chart as PNG (`scale` 1 to 3) |
+| `GET /api/dashboard.pdf`, `/api/dashboard.md` | The whole dashboard |
+| `GET /api/report` | The weekly email schedule from `alerts.toml`, and whether SMTP is set up |
+| `POST /api/report/send` (`to`: list of addresses; optional `from`, `to_date`, `stack`) | Send the email now (analyst) |
+
+Chart keys: `top_software`, `stack_trend`, `change`, `hosting_asn`, `hosting_country`, `feeds`, `mapping`, `triage_time`, `triage_outcomes`, `detection`, `lag`.
+
+## Kits, detections, lag and sharing
+
+| Route | Role |
+|---|---|
+| `GET /api/kits`, `GET /api/kits/{id}` | viewer |
+| `POST /api/kits/files` (form: `url`, and `file` or `md5`/`sha256`) | analyst |
+| `PUT /api/triage/kit/{id}` | analyst: confirm a cluster |
+| `GET /api/detections?software=`, `POST /api/detections` (`software_id`, `name`, `platform`, `reference`, `covers_children`, `deployed_at`), `DELETE /api/detections/{id}` | viewer / analyst |
+| `GET /api/coverage?stack=` | Trending software with and without a detection |
+| `GET /api/lag?software=` | Disclosure-to-attack rows and their medians |
+| `GET /api/share/export?k=&days=&producer=&labels=&kits=` | Download an anonymised pack |
+| `POST /api/share/import` (multipart `file`), `GET /api/share/packs`, `DELETE /api/share/packs/{id}` | analyst to change |
