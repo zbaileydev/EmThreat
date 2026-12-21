@@ -1,6 +1,6 @@
 ![EmThreat Logo](https://imgur.com/Hv703W4.png)
 
-# About EmThreat 1.7
+# About EmThreat 1.8
 Threat Intelligence tool utilizing a CLI interface to detect emerging threats by analyzing reports from phishing feeds: PhishTank, URLhaus, OpenPhish, PhishStats, and paid feeds such as OpenPhish Premium and urlscan Pro. `emthreat ingest` fetches them directly; files downloaded by hand can be imported too.
 
 The goal of this tool is to quickly analyze the most common paths of phishing websites, which can be used to classify recently vulnerable software and provide immediate warning to security teams before wide-scale attacks are reported.
@@ -8,6 +8,13 @@ The goal of this tool is to quickly analyze the most common paths of phishing we
 This is built off of the amazing research done by [UAB's Center for Cyber Security][(https://www.uab.edu/cas/thecenter/images/Documents/Identifying-Vulnerable-Websites-by-Analysis-of-Common-Strings-in-Phishing-URLs.pdf](https://web.archive.org/web/20170810082219if_/http://www.uab.edu/cas/thecenter/images/Documents/Identifying-Vulnerable-Websites-by-Analysis-of-Common-Strings-in-Phishing-URLs.pdf))
 
 ## Updates
+
+### 1.8
+- **Exploit context.** Software rows show known exploited CVEs from the CISA [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) catalog, with ransomware use, due dates and NVD links. KEV dates are marked on each software's trend chart, so the lag between disclosure and attack shows. `emthreat kev --update` downloads the catalog; `emthreat kev` lists what applies to the software you are seeing.
+- **Feed health.** The GUI header shows each feed's last fetch, errors and the last 7 days' volume, and flags stale feeds, so a quiet trend is not mistaken for a broken feed. `emthreat feeds --health` prints the same and exits 1 when a feed needs attention.
+- **Suggested software for unmapped paths.** Each unmapped path gets up to three suggestions with the reason (a directory named after known software, a naming convention, the software the same domains run, or a KEV product), and one click adds it to your catalog.
+- **Faster analyst loop.** Keyboard shortcuts (`/` search, `g s`/`g a`/`g u` pages, `h` hunt, `?` for the list), saved views of filters, clearer empty states, and a first-run guide from data to first hunt.
+- **Hunt queries tested on real engines.** The SPL, KQL and ES|QL were run on Splunk, Elasticsearch and the Kusto engine against logs with known answers (`scripts/siem_check`). SPL now falls back to raw `access_combined` fields (`clientip`, `method`, `host`) when CIM fields are missing, where rows were dropped before.
 
 ### 1.7
 - **Hunt on your own servers.** `emthreat hunt` (or *Hunt on my servers* in the GUI) turns what is trending into Splunk, Microsoft Sentinel and Elastic queries, Sigma rules, YARA rules and find commands for your own web servers. The log queries rank each server from "2xx answer to a POST" down to "plain probing" and compare your recent requests against your own baseline.
@@ -132,14 +139,32 @@ emthreat import verified_online.json  # add a PhishTank feed to the local histor
 emthreat gui                          # opens http://127.0.0.1:8765/
 ```
 
+- **Feed health.** A strip under the top bar shows each feed's status (ok, stale, error), its last fetch and the URLs it added in the last 7 days, plus the age of the KEV catalog. Click one to open Feeds.
 - **Feeds.** Shows every feed, whether its key is set, when it was last fetched and any error. Save keys (they are never shown again), fetch one feed or all of them, and export the history as JSONL.
 - **History.** Imports go into a SQLite file in `~/.local/share/emthreat` (or `$EMTHREAT_HOME`, or `--home`). Re-importing a newer feed only adds new URLs, so importing daily builds the history that trends need. Feeds can also be imported from the GUI.
 - **My stack.** Pick the platforms and plugins you run. They are ranked by how many distinct domains used them in the last 7, 14 or 30 days against the weekly average of the 8 weeks before. *New* means first seen in the window; *Emerging* means at least 3 domains and at least twice the earlier average. Picking a platform includes all of its plugins, even ones never seen before. A second table shows what is rising outside your stack.
 - **Software.** Everything seen in the data, with weekly sparklines and CSV export.
-- **Software detail.** Weekly chart, full paths seen (copy them as a log-search regex), references such as CVEs, targeted brands and recent URLs (defanged).
-- **Unmapped paths.** Recurring paths that match no software. Label one as existing or new software and it is saved to your user catalog and mapped from then on.
+- **Software detail.** Weekly chart with KEV dates marked, exploit context (known exploited CVEs, ransomware use, due date), full paths seen (copy them as a log-search regex), references, targeted brands and recent URLs (defanged).
+- **Unmapped paths.** Recurring paths that match no software, each with suggested software and the reason. *Add to …* labels it in one click; *Label…* lets you choose. Labels are saved to your user catalog and mapped from then on.
+- **Saved views.** *View* in the top bar saves the window, source, threat type, stack and page under a name (`views.toml` in the history folder).
+- **Keyboard.** `/` search, `g` then `s`, `a` or `u` for My stack, Software and Unmapped paths, `f` feeds, `h` hunt for the page you are on, `v` save a view, `?` the list.
+- **Guide.** A first-run guide walks through getting data, picking a stack and running a first hunt; reopen it from *Guide*.
 
 ![My stack](docs/gui-stack.png)
+
+![Suggested software for unmapped paths](docs/gui-unmapped.png)
+
+### Exploit context (CISA KEV)
+
+```
+emthreat kev --update          # download the KEV catalog (cisa.gov, or CISA's GitHub mirror)
+emthreat kev                   # known exploited CVEs for software seen in the window
+emthreat kev drupal phpunit    # for named software
+```
+
+The catalog is saved as `kev.json` in the history folder; the GUI's Feeds dialog can update it too. Software is tied to KEV in the fingerprint catalog with a `kev` vendor (and optional product), so WordPress core matches "WordPress / Core" but not every WordPress plugin. Plugins, themes and components named from their path are matched by name against KEV entries that name the same platform; those are marked *name only* because they are a lead to confirm, not a certainty. `cves = ["CVE-…"]` on a catalog entry links CVEs whether or not they are in KEV.
+
+![Software detail with exploit context](docs/gui-software-detail.png)
 
 ### Fingerprint catalog
 
@@ -161,6 +186,8 @@ name = "VirtueMart (com_virtuemart)"
   [[software.reference]]
   title = "VirtueMart <= 1.1.2 multiple remote vulnerabilities"
   url = "https://www.exploit-db.com/exploits/8327"
+  [[software.kev]]                # ties it to CISA KEV entries
+  vendor = "VirtueMart"
 ```
 
 The seed catalog covers the paper's applications (WordPress, Joomla/Mambo with com_expose and com_virtuemart, XOOPS, phpBB) plus Drupal, Magento, OpenCart, PrestaShop, Laravel, exposed PHPUnit and `/.well-known/`. Kinds `noise` (generic folders such as `images/` and `cgi-bin/`) and `kit` (phishing kit folders) are hidden by default, as the paper removed them. Labels made in the GUI go to `user_catalog.toml` in the history folder, which uses the same format.
@@ -195,7 +222,7 @@ The log queries group requests by server and software over the window plus four 
 3. **medium**: probes in the window at least twice your own weekly baseline,
 4. **low**: probing, nothing served.
 
-A platform such as WordPress stands for its new or emerging plugins, because its own paths are on every WordPress site. Stack items not seen in the data use the catalog's fixed paths, so you can check ahead. Paths, file names and brands come from phishing feeds, which attackers write, so anything outside a small safe character set is dropped before it reaches a rule. Field names follow each platform's common schema; rename them if your sources differ.
+A platform such as WordPress stands for its new or emerging plugins, because its own paths are on every WordPress site. Stack items not seen in the data use the catalog's fixed paths, so you can check ahead. Paths, file names and brands come from phishing feeds, which attackers write, so anything outside a small safe character set is dropped before it reaches a rule. Field names follow each platform's common schema; rename them if your sources differ. The SPL, KQL and ES|QL are checked against Splunk, Elasticsearch and the Kusto engine in Docker by `scripts/siem_check/run.sh`, on synthetic logs where each server's expected finding is known.
 
 ## Search and pivots
 

@@ -146,6 +146,22 @@ class Store:
         return {source: (count, last) for source, count, last in self.db.execute(
             "SELECT source, COUNT(*), MAX(imported_at) FROM observations GROUP BY source")}
 
+    def source_health(self, since):
+        '''
+        Per source: rows stored, the last import time, rows imported since
+        `since` and rows submitted since `since` (the feed's recent volume).
+        '''
+        stamp = since.isoformat()
+        out = {}
+        for source, count, last, added, submitted in self.db.execute(
+                "SELECT source, COUNT(*), MAX(imported_at), "
+                "SUM(CASE WHEN imported_at >= ? THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN submitted_at >= ? THEN 1 ELSE 0 END) "
+                "FROM observations GROUP BY source", (stamp, stamp)):
+            out[source] = {"stored": count, "last_import": last, "recent_imported": added or 0,
+                           "recent_submitted": submitted or 0}
+        return out
+
     def _where(self, since=None, until=None, source=None, threat=None):
         sql, args = " WHERE 1=1", []
         if since is not None:

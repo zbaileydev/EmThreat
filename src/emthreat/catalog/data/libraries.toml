@@ -4,6 +4,8 @@ name = "PHPUnit (exposed vendor folder)"
 kind = "library"
 platform = "php"
 description = "A PHPUnit copy left in a public vendor/ folder allows remote code execution through eval-stdin.php."
+  [[family.kev]]
+  vendor = "PHPUnit"
   [[family.fingerprint]]
   path = "vendor/phpunit/"
   confidence = "high"
@@ -17,6 +19,8 @@ id = "laravel"
 name = "Laravel"
 kind = "framework"
 platform = "php"
+  [[family.kev]]
+  vendor = "Laravel"
   [[family.fingerprint]]
   path = "storage/framework/"
   confidence = "high"

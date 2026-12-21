@@ -111,6 +111,34 @@ function statusChip(status) {
   return h('span', { class: `chip ${status}`, title: STATUS_HELP[status] }, h('span', { class: 'dot' }), STATUS_TEXT[status]);
 }
 
+// Known exploited CVEs (CISA KEV) for a software row. A name-only match is a lead.
+function kevBadge(kev) {
+  if (!kev) return '';
+  const title = `${kev.count} known exploited CVE(s) in CISA KEV, latest ${kev.latest_cve} added ${kev.latest}` +
+    (kev.name_only ? '. Matched by name only: check it.' : '') + (kev.ransomware ? '. Used in ransomware campaigns.' : '');
+  return h('span', { class: ['kev', kev.name_only ? 'lead' : '', kev.ransomware ? 'ransom' : ''].join(' '), title },
+    `KEV ${kev.count}${kev.name_only ? '?' : ''}`);
+}
+
+const toastEl = document.getElementById('toast');
+let toastTimer = null;
+function toast(text) {
+  toastEl.textContent = text;
+  toastEl.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toastEl.hidden = true; }, 5000);
+}
+
+function filtersActive() {
+  return Boolean(app.source || app.threat);
+}
+
+async function clearFilters() {
+  app.source = ''; app.threat = '';
+  localStorage.setItem('emthreat.source', ''); localStorage.setItem('emthreat.threat', '');
+  await loadState(); route();
+}
+
 // ---------- tooltip ----------
 
 const tooltip = document.getElementById('tooltip');
@@ -142,7 +170,7 @@ function sparkline(values, weeks) {
   return svg;
 }
 
-function weeklyChart(values, weeks, windowDays) {
+function weeklyChart(values, weeks, markers) {
   const W = 900, H = 220, m = { t: 12, r: 8, b: 26, l: 36 };
   const iw = W - m.l - m.r, ih = H - m.t - m.b;
   const n = values.length, step = iw / n, bw = Math.max(2, step - 2);
@@ -170,6 +198,22 @@ function weeklyChart(values, weeks, windowDays) {
         new Date(weeks[i]).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })));
     }
   });
+  // Disclosure markers (KEV date added, catalog references): a dashed line in
+  // the week the date falls in, so the lag between disclosure and attack shows.
+  const placed = new Set();
+  for (const mk of markers || []) {
+    const t = new Date(mk.date).getTime();
+    const i = weeks.findIndex((w) => { const start = new Date(w).getTime(); return t >= start && t < start + 7 * 864e5; });
+    if (i < 0 || placed.has(i)) continue;
+    placed.add(i);
+    const x = m.l + i * step + step / 2;
+    svg.append(s('line', { class: 'marker', x1: x, x2: x, y1: m.t, y2: m.t + ih }));
+    const nearEnd = x > W - 90;
+    svg.append(s('text', { class: 'marker-label', x: nearEnd ? x - 3 : x + 3, y: m.t + 10 + 12 * (placed.size % 2 ? 0 : 1),
+      'text-anchor': nearEnd ? 'end' : 'start' }, mk.short || mk.label));
+    svg.append(s('rect', { x: x - 4, y: m.t, width: 8, height: ih, fill: 'transparent',
+      onmousemove: (e) => showTip(e, [mk.label, `${mk.title || ''} ${day(mk.date)}`.trim()]), onmouseleave: hideTip }));
+  }
   return svg;
 }
 
@@ -206,6 +250,36 @@ async function loadState() {
   app.state = await api('/api/state?' + params());
   app.software = await api('/api/software?' + params());
   renderTop();
+  renderHealth();
+  renderViews();
+}
+
+// ---------- feed health ----------
+
+const HEALTH_TEXT = { ok: 'OK', stale: 'Stale', error: 'Error', never: 'Not fetched yet' };
+
+function renderHealth() {
+  const el = document.getElementById('health');
+  const hl = app.state.health;
+  if (!hl || !hl.feeds.length) { el.replaceChildren(); return; }
+  const chips = hl.feeds.map((f) => {
+    const lines = [`${f.title}: ${HEALTH_TEXT[f.status]}`,
+      f.ago ? `Last ${f.imported ? 'import' : 'fetch'} ${f.ago} ago` : 'Never fetched',
+      `${num(f.recent_imported)} URLs added in the last ${hl.days} days, ${num(f.stored)} stored`];
+    if (f.reason && f.status !== 'ok') lines.push(f.reason);
+    return h('button', { type: 'button', class: `chip ${f.status}`, 'aria-label': lines.join('. '),
+      onmousemove: (e) => showTip(e, lines), onmouseleave: hideTip, onclick: () => { hideTip(); openFeeds(); } },
+    h('span', { class: 'dot' }), f.title, h('span', { class: 'meta' }, f.ago ? ` ${f.ago} · ${num(f.recent_imported)} in ${hl.days}d` : ' never'));
+  });
+  const kev = app.state.kev;
+  const kevLines = kev ? [`CISA KEV ${kev.version}: ${num(kev.count)} known exploited CVEs`, `Released ${day(kev.released)}${kev.stale ? ', more than a week old' : ''}`]
+    : ['CISA KEV not downloaded', 'Exploit context on software rows needs it'];
+  chips.push(h('button', { type: 'button', class: `chip ${kev ? (kev.stale ? 'stale' : 'ok') : 'never'}`,
+    onmousemove: (e) => showTip(e, kevLines), onmouseleave: hideTip,
+    onclick: () => { hideTip(); openFeeds(true); } }, h('span', { class: 'dot' }), 'CISA KEV',
+  h('span', { class: 'meta' }, kev ? ` ${kev.age_days ?? '?'}d old` : ' not downloaded')));
+  const label = { ok: 'Feeds healthy', stale: 'Some feeds are stale', error: 'A feed has a problem', never: 'Feeds' }[hl.overall];
+  el.replaceChildren(h('span', { class: 'label' }, label + ':'), ...chips);
 }
 
 function renderTop() {
@@ -233,8 +307,14 @@ function renderTop() {
 const view = document.getElementById('view');
 
 function emptyData() {
+  if (app.state.total && filtersActive()) {
+    return h('div', { class: 'empty' },
+      h('h1', {}, 'Nothing matches these filters'),
+      h('p', {}, `The history has ${num(app.state.total)} URLs, but none from ${[app.source && `the ${app.source} feed`, app.threat && `threat type ${app.threat}`].filter(Boolean).join(' with ')}.`),
+      h('button', { onclick: clearFilters }, 'Clear filters'));
+  }
   return h('div', { class: 'empty' },
-    h('p', {}, 'No phishing URLs imported yet.'),
+    h('h1', {}, 'No phishing URLs yet'),
     h('p', {}, 'Fetch free feeds such as OpenPhish and PhishStats now, add keys for PhishTank, URLhaus or paid feeds, or import a file you downloaded.'),
     h('p', {}, h('button', { onclick: () => openFeeds() }, 'Open feeds'), ' ', h('button', { class: 'ghost', onclick: () => openImport() }, 'Import file')));
 }
@@ -244,6 +324,7 @@ function softwareTable(rows, weeks, { stack, showFamily = true, compact = false 
   const cols = [
     { key: 'name', label: 'Software' },
     { key: 'status', label: 'Status' },
+    { key: 'kev', label: 'Exploited', title: 'Known exploited CVEs in CISA KEV' },
     { key: 'recent_domains', label: 'Domains in window', num: true },
     { key: 'baseline_avg', label: 'Weekly average before', num: true },
     { key: 'score', label: 'Change', num: true },
@@ -254,12 +335,14 @@ function softwareTable(rows, weeks, { stack, showFamily = true, compact = false 
   const order = { new: 0, emerging: 1, active: 2, quiet: 3 };
   const sorted = compact ? rows : [...rows].sort((a, b) => {
     const k = sortState.key;
-    const av = k === 'status' ? -order[a.status] : a[k], bv = k === 'status' ? -order[b.status] : b[k];
+    const val = (r) => (k === 'status' ? -order[r.status] : k === 'kev' ? (r.kev ? r.kev.count : 0) : r[k]);
+    const av = val(a), bv = val(b);
     if (av < bv) return -sortState.dir;
     if (av > bv) return sortState.dir;
     return b.domains - a.domains;
   });
   const thead = h('tr', {}, cols.map((c) => h('th', {
+    title: c.title || null,
     class: [c.num ? 'num' : '', !compact && c.sortable !== false ? 'sortable' : ''].join(' '),
     onclick: compact || c.sortable === false ? null : () => {
       sortState.dir = sortState.key === c.key ? -sortState.dir : (c.key === 'name' ? 1 : -1);
@@ -272,18 +355,23 @@ function softwareTable(rows, weeks, { stack, showFamily = true, compact = false 
       showFamily && r.parent ? h('div', { class: 'muted' }, catalogName(r.parent)) : null,
       !r.known && r.parent ? h('div', { class: 'muted' }, 'Named from its path') : null),
     h('td', {}, statusChip(r.status)),
+    h('td', {}, kevBadge(r.kev)),
     h('td', { class: 'num' }, num(r.recent_domains)),
     h('td', { class: 'num' }, r.baseline_avg.toFixed(1)),
     h('td', { class: 'num', title: '(domains in window + 1) / (weekly average before + 1)' }, '×' + r.score.toFixed(1)),
     h('td', {}, sparkline(r.weekly, weeks)),
     h('td', { class: 'num' }, num(r.domains)),
     h('td', {}, day(r.last_seen))));
+  if (!body.length) {
+    body.push(h('tr', {}, h('td', { colspan: cols.length, class: 'muted' }, 'No software matches. Clear the name or kind filter to see everything.')));
+  }
   return h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, thead), h('tbody', {}, body)));
 }
 
 function exportRows(rows) {
-  return [['id', 'name', 'kind', 'family', 'status', 'domains_in_window', 'weekly_avg_before', 'change', 'domains_all_time', 'urls_all_time', 'first_seen', 'last_seen'],
-    ...rows.map((r) => [r.id, r.name, r.kind, r.family, r.status, r.recent_domains, r.baseline_avg, r.score, r.domains, r.urls, r.first_seen, r.last_seen])];
+  return [['id', 'name', 'kind', 'family', 'status', 'domains_in_window', 'weekly_avg_before', 'change', 'domains_all_time', 'urls_all_time', 'first_seen', 'last_seen', 'kev_cves', 'kev_latest_cve', 'kev_latest_added'],
+    ...rows.map((r) => [r.id, r.name, r.kind, r.family, r.status, r.recent_domains, r.baseline_avg, r.score, r.domains, r.urls, r.first_seen, r.last_seen,
+      r.kev ? r.kev.count : 0, r.kev ? r.kev.latest_cve : '', r.kev ? r.kev.latest : ''])];
 }
 
 function viewStack() {
@@ -301,6 +389,7 @@ function viewStack() {
   const newChildren = mine.filter((r) => r.parent && r.status === 'new');
   const outside = software.filter((r) => !inStack(r, stack) && (r.status === 'new' || r.status === 'emerging')).slice(0, 10);
   const missing = stack.software.filter((id) => !software.some((r) => r.id === id));
+  app.pageHunt = hot.length ? () => openHunt({ stack: stack.name }, `stack ${stack.name}`) : null;
   return h('div', {},
     h('h1', {}, `Stack: ${stack.name}`),
     h('p', { class: 'muted' }, `${stack.software.map(catalogName).join(', ')}.`),
@@ -314,7 +403,8 @@ function viewStack() {
       h('button', { class: 'small', disabled: !hot.length, title: hot.length ? '' : 'Nothing in this stack is new or emerging',
         onclick: () => openHunt({ stack: stack.name }, `stack ${stack.name}`) }, 'Hunt on my servers')),
     mine.length ? softwareTable(mine, weeks, { stack, compact: true })
-      : h('p', { class: 'card muted' }, 'Nothing from this stack appears in the data.'),
+      : h('div', { class: 'card' }, h('p', { class: 'muted', style: 'margin-top:0' }, 'Nothing from this stack appears in the data yet. That is good news, or the feeds have not caught it: check the feed health above, or add more software to the stack.'),
+        h('button', { class: 'small ghost', onclick: () => openStackEditor(stack) }, 'Edit stack')),
     missing.length ? h('p', { class: 'muted' }, `Not seen in the data: ${missing.map(catalogName).join(', ')}.`) : null,
     outside.length ? [h('h2', {}, 'Rising outside your stack'),
       h('p', { class: 'muted' }, 'Not in your stack, shown so a broad campaign is not missed.'),
@@ -362,7 +452,9 @@ async function viewDetail(id) {
   try {
     d = await api(`/api/software/${encodeURIComponent(id)}?` + params());
   } catch (err) {
-    return h('div', { class: 'empty' }, h('p', {}, err.message), h('a', { href: '#/software' }, 'Back to software'));
+    return h('div', { class: 'empty' }, h('h1', {}, 'Not in this view'), h('p', {}, err.message + '.'),
+      h('p', { class: 'hint' }, filtersActive() || app.window !== '30' ? 'It may only appear outside the current window, source or threat filter.' : 'It may not have been seen in any feed yet.'),
+      h('p', {}, h('a', { href: '#/software' }, '← All software')));
   }
   const stack = currentStack();
   const regex = d.paths.map((p) => '/' + p.pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
@@ -374,9 +466,31 @@ async function viewDetail(id) {
   const btnRegex = h('button', { class: 'ghost small', onclick: (e) => copy(regex, e.target) }, 'Copy as log-search regex');
   const btnList = h('button', { class: 'ghost small', onclick: (e) => copy(pathsList, e.target) }, 'Copy path list');
   const btnHunt = h('button', { class: 'small', onclick: () => openHunt({ software: [d.id] }, d.name) }, 'Hunt on my servers');
+  app.pageHunt = () => openHunt({ software: [d.id] }, d.name);
+  const ex = d.exploits || { kev: [], cves: [] };
+  const markers = ex.kev.filter((e) => e.match === 'catalog').map((e) => ({ date: e.date_added, label: `${e.cve}: ${e.name}`, short: 'KEV', title: 'Added to CISA KEV' }));
+  if (ex.disclosed) markers.push({ date: ex.disclosed, label: 'Disclosed (earliest catalog reference)', short: 'Disclosed', title: '' });
+  const kevCves = new Set(ex.kev.map((e) => e.cve));
+  const otherCves = ex.cves.filter((c) => !kevCves.has(c.cve));
+  const exploits = h('div', {},
+    h('h2', {}, 'Exploit context'),
+    ex.kev.length ? [
+      h('p', { class: 'muted' }, `${ex.kev.length} known exploited CVE(s) in CISA KEV. Dashed lines on the chart above mark when each was added, so you can see how fast attacks followed.`),
+      h('div', { class: 'table-wrap exploits' }, h('table', {},
+        h('thead', {}, h('tr', {}, ['CVE', 'Vulnerability', 'Added to KEV', 'Due', 'Ransomware', 'Match'].map((x) => h('th', {}, x)))),
+        h('tbody', {}, ex.kev.map((e) => h('tr', {},
+          h('td', { class: 'mono' }, safeHref(e.url) ? h('a', { href: e.url, target: '_blank', rel: 'noopener noreferrer' }, e.cve) : e.cve),
+          h('td', {}, e.name, h('div', { class: 'muted' }, e.description)),
+          h('td', {}, day(e.date_added)), h('td', {}, day(e.due_date)),
+          h('td', {}, e.ransomware ? h('span', { class: 'kev' }, 'Known') : h('span', { class: 'muted' }, 'Unknown')),
+          h('td', { class: 'muted', title: e.match === 'name' ? 'The plugin or component name appears in the KEV entry; confirm it is the same software' : 'Tied in the catalog' }, e.match === 'name' ? 'Name only' : 'Catalog'))))))]
+      : h('p', { class: 'muted' }, ex.kev_info ? 'No known exploited CVEs in CISA KEV for this software.' : 'CISA KEV has not been downloaded yet. ',
+        ex.kev_info ? null : h('button', { class: 'small ghost', onclick: () => openFeeds(true) }, 'Get KEV')),
+    otherCves.length ? h('p', {}, 'Other CVEs from the catalog: ', otherCves.flatMap((c, i) => [i ? ', ' : '', h('a', { href: c.url, target: '_blank', rel: 'noopener noreferrer', class: 'mono' }, c.cve)])) : null);
   return h('div', {},
     h('p', {}, h('a', { href: '#/software' }, '← All software'), d.parent ? [' · ', h('a', { href: '#/software/' + encodeURIComponent(d.parent) }, catalogName(d.parent))] : null),
-    h('h1', {}, d.name, ' ', statusChip(d.status), ' ', inStack(d, stack) ? h('span', { class: 'chip user' }, 'In your stack') : null),
+    h('h1', {}, d.name, ' ', statusChip(d.status), ' ', inStack(d, stack) ? h('span', { class: 'chip user' }, 'In your stack') : null,
+      ex.kev.length ? [' ', kevBadge({ count: ex.kev.length, latest: ex.kev[0].date_added, latest_cve: ex.kev[0].cve, ransomware: ex.kev.some((e) => e.ransomware), name_only: ex.kev.every((e) => e.match === 'name') })] : null),
     h('p', { class: 'muted' }, [d.kind, d.platform].filter(Boolean).join(' · '), d.known ? '' : ' · named automatically from its path'),
     d.description ? h('p', {}, d.description) : null,
     h('div', { class: 'tiles' },
@@ -385,8 +499,9 @@ async function viewDetail(id) {
       tile(d.domains, 'domains, all time'),
       tile(d.urls, 'URLs, all time')),
     h('div', { class: 'card' }, h('h2', { style: 'margin-top:0' }, 'Distinct domains per week'),
-      weeklyChart(d.weekly, d.weeks),
+      weeklyChart(d.weekly, d.weeks, markers),
       h('p', { class: 'muted' }, `First seen ${day(d.first_seen)}, last seen ${day(d.last_seen)}.`)),
+    exploits,
     refs.length ? [h('h2', {}, 'References'), h('ul', { class: 'refs' }, refs)] : null,
     d.children_rows.length ? [h('h2', {}, 'Plugins, themes and components'), softwareTable(d.children_rows, d.weeks, { stack, showFamily: false, compact: true })] : null,
     h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0' }, 'Paths seen'), h('span', { class: 'spacer' }), btnRegex, btnList, btnHunt),
@@ -436,15 +551,48 @@ async function viewUnmapped() {
       h('span', { class: 'spacer' }), h('span', { class: 'muted' }, `${num(rows.length)} paths`),
       h('button', { class: 'ghost small', onclick: () => download('emthreat-unmapped.csv', [['pattern', 'domains', 'urls', 'urls_in_window'], ...rows.map((r) => [r.pattern, r.domains, r.urls, r.recent_urls])]) }, 'Export CSV')),
     rows.length ? h('div', { class: 'table-wrap' }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, 'Path'), h('th', { class: 'num' }, 'Domains'), h('th', { class: 'num' }, 'URLs'), h('th', { class: 'num' }, 'URLs in window'), h('th', {}, 'Examples'), h('th', {}, ''))),
+      h('thead', {}, h('tr', {}, h('th', {}, 'Path'), h('th', { class: 'num' }, 'Domains'), h('th', { class: 'num' }, 'URLs'), h('th', { class: 'num' }, 'URLs in window'), h('th', {}, 'Examples'), h('th', {}, 'Suggested software'), h('th', {}, ''))),
       h('tbody', {}, rows.map((r) => h('tr', {},
         h('td', { class: 'mono' }, '/' + r.pattern),
         h('td', { class: 'num' }, num(r.domains)),
         h('td', { class: 'num' }, num(r.urls)),
         h('td', { class: 'num' }, num(r.recent_urls)),
         h('td', { class: 'url' }, h('details', {}, h('summary', {}, `${r.samples.length} examples`), r.samples.map((u) => h('div', { class: 'mono' }, defang(u))))),
-        h('td', {}, h('button', { class: 'small', onclick: () => openLabel(r.pattern) }, 'Label')))))))
+        h('td', {}, suggestionCell(r)),
+        h('td', {}, h('button', { class: 'small ghost', onclick: () => openLabel(r.pattern) }, 'Label…')))))))
       : h('p', { class: 'card muted' }, 'Every recurring path is mapped. Lower the domain threshold to see rarer paths.'));
+}
+
+// One click turns a suggestion into a catalog label.
+async function acceptSuggestion(pattern, sg, button) {
+  if (button) button.disabled = true;
+  const path = sg.path || pattern;
+  const body = { pattern: path, software_id: sg.software_id, confidence: sg.confidence, note: `Suggested: ${sg.reason}` };
+  if (sg.new) Object.assign(body, { name: sg.name, kind: sg.kind });
+  try {
+    await api('/api/labels', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    toast(`Labelled /${path} as ${sg.name}. Matching URLs are mapped from now on; edit user_catalog.toml to undo.`);
+    await loadState(); route();
+  } catch (err) {
+    if (button) button.disabled = false;
+    toast(`Could not save the label: ${err.message}`);
+  }
+}
+
+function suggestionCell(r) {
+  const list = r.suggestions || [];
+  if (!list.length) return h('span', { class: 'muted' }, 'No suggestion');
+  const [top, ...rest] = list;
+  const addBtn = (sg, cls) => {
+    const b = h('button', { class: `small ${cls || ''}`, title: `Label /${sg.path || r.pattern} as ${sg.name} (${sg.confidence} confidence)`,
+      onclick: () => acceptSuggestion(r.pattern, sg, b) }, sg.new ? `Add as ${sg.name}` : `Add to ${sg.name}`);
+    return b;
+  };
+  return h('div', { class: 'suggest' },
+    h('div', {}, addBtn(top)),
+    h('div', { class: 'reason' }, top.reason, top.path && top.path !== r.pattern ? h('span', {}, '. Labels ', h('code', {}, '/' + top.path)) : null),
+    rest.length ? h('details', { class: 'more' }, h('summary', {}, `${rest.length} more`),
+      rest.map((sg) => h('div', { class: 'alt' }, addBtn(sg, 'ghost'), h('span', { class: 'reason' }, sg.reason)))) : null);
 }
 
 // ---------- dialogs ----------
@@ -524,8 +672,28 @@ function renderFeeds(feeds, message) {
   }
 }
 
-async function openFeeds() {
+function renderKevStatus() {
+  const kev = app.state && app.state.kev;
+  document.getElementById('kev-status').textContent = kev
+    ? `Catalog ${kev.version}, ${num(kev.count)} CVEs, released ${day(kev.released)}${kev.stale ? ' (more than a week old)' : ''}.`
+    : 'Not downloaded yet.';
+}
+
+document.getElementById('kev-update').addEventListener('click', async (e) => {
+  const out = document.getElementById('kev-status');
+  e.target.disabled = true; out.textContent = 'Downloading…';
+  try {
+    const r = await api('/api/kev/update', { method: 'POST' });
+    toast(`CISA KEV ${r.kev.version}: ${num(r.kev.count)} known exploited CVEs.`);
+    await loadState(); renderKevStatus(); route();
+  } catch (err) { out.textContent = err.message; }
+  finally { e.target.disabled = false; }
+});
+
+async function openFeeds(showKev) {
   document.getElementById('feeds-result').textContent = '';
+  renderKevStatus();
+  document.getElementById('kev-card').open = !!showKev || !(app.state && app.state.kev);
   document.getElementById('feeds-dialog').showModal();
   try { renderFeeds((await api('/api/feeds')).feeds); } catch (err) { renderFeeds([], err.message); }
 }
@@ -718,6 +886,7 @@ async function viewSearch(q) {
   const facet = (title, items, render) => items.length ? h('div', {}, h('h2', {}, title),
     simpleTable([title, title === 'Networks' || title === 'Countries' || title === 'Software' ? 'Domains' : 'URLs'], items.map((x) => [render(x), x.count]))) : null;
   const huntIds = f.software.map((x) => x.id);
+  app.pageHunt = huntIds.length ? () => openHunt({ software: huntIds, active: true }, `software behind ${r.value}`) : null;
   const rows = r.results;
   return h('div', {},
     heading,
@@ -805,6 +974,7 @@ function renderHuntTabs() {
 
 function openHunt(request, label) {
   hunt.request = request;
+  localStorage.setItem('emthreat.hunted', '1');
   document.getElementById('hunt-title').textContent = `Hunt on your own servers: ${label}`;
   document.getElementById('hunt-active').checked = !!request.active;
   document.getElementById('hunt-targets').replaceChildren();
@@ -827,6 +997,144 @@ document.getElementById('hunt-download').addEventListener('click', () => {
   document.body.append(a); a.click(); a.remove();
 });
 
+// ---------- saved views ----------
+
+function currentRoute() {
+  return (location.hash || '#/stack').replace(/^#/, '');
+}
+
+function describeFilters(v) {
+  return [`${v.window || 7} days`, v.source || 'all feeds', v.threat ? v.threat.replace('_', ' ') : 'all threats',
+    v.stack ? `stack ${v.stack}` : null, v.route && v.route !== '/stack' ? `page ${v.route}` : null].filter(Boolean).join(', ');
+}
+
+function renderViews() {
+  const sel = document.getElementById('view-select');
+  const views = app.state.views || [];
+  sel.replaceChildren(h('option', { value: '' }, views.length ? 'Choose…' : 'None saved'),
+    ...views.map((v) => h('option', { value: v.name }, v.name)),
+    h('option', { value: '__save__' }, '+ Save current view…'));
+  sel.value = '';
+}
+
+async function applyView(v) {
+  app.window = v.window || '7'; app.source = v.source || ''; app.threat = v.threat || '';
+  if (v.stack) app.stackName = v.stack;
+  for (const [k, val] of [['window', app.window], ['source', app.source], ['threat', app.threat], ['stack', app.stackName]]) localStorage.setItem('emthreat.' + k, val);
+  await loadState();
+  const target = '#' + (v.route || '/stack');
+  if (location.hash !== target) location.hash = target; else route();
+  toast(`View: ${v.name}`);
+}
+
+function renderViewsList() {
+  const list = document.getElementById('views-list');
+  const views = app.state.views || [];
+  list.replaceChildren(...views.map((v) => h('div', { class: 'view-row' },
+    h('strong', {}, v.name), h('span', { class: 'muted' }, describeFilters(v)), h('span', { class: 'spacer' }),
+    h('button', { type: 'button', class: 'small ghost', onclick: () => { document.getElementById('views-dialog').close(); applyView(v); } }, 'Open'),
+    h('button', { type: 'button', class: 'small ghost danger', onclick: async () => {
+      const r = await api('/api/views/' + encodeURIComponent(v.name), { method: 'DELETE' });
+      app.state.views = r.views; renderViews(); renderViewsList();
+    } }, 'Delete'))));
+}
+
+function openViews() {
+  const current = { window: app.window, source: app.source, threat: app.threat, stack: app.stackName, route: currentRoute() };
+  document.getElementById('view-current').textContent = 'Saves: ' + describeFilters(current) + '.';
+  document.getElementById('views-error').textContent = '';
+  document.getElementById('view-name').value = '';
+  renderViewsList();
+  document.getElementById('views-dialog').showModal();
+}
+
+document.getElementById('view-select').addEventListener('change', (e) => {
+  const name = e.target.value;
+  e.target.value = '';
+  if (name === '__save__') { openViews(); return; }
+  const v = (app.state.views || []).find((x) => x.name === name);
+  if (v) applyView(v);
+});
+
+document.getElementById('view-save').addEventListener('click', async (e) => {
+  e.preventDefault();
+  const name = document.getElementById('view-name').value.trim();
+  if (!name) { document.getElementById('views-error').textContent = 'Give the view a name.'; return; }
+  try {
+    const r = await api('/api/views/' + encodeURIComponent(name), { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, window: app.window, source: app.source, threat: app.threat, stack: app.stackName, route: currentRoute() }) });
+    app.state.views = r.views; renderViews();
+    document.getElementById('views-dialog').close();
+    toast(`Saved view ${name}.`);
+  } catch (err) { document.getElementById('views-error').textContent = err.message; }
+});
+
+// ---------- first-run guide ----------
+
+function guideSteps() {
+  const st = app.state;
+  return [
+    { done: st.total > 0, title: 'Get phishing data',
+      text: st.total > 0 ? `${num(st.total)} URLs in your history.` : 'Fetch the free feeds (OpenPhish, PhishStats) or import a PhishTank or URLhaus file. Importing daily builds the history that trends need.',
+      actions: [['Open feeds', () => openFeeds()], ['Import file', () => openImport()]] },
+    { done: st.stacks.length > 0, title: 'Pick the software you run',
+      text: st.stacks.length ? `Stack ${st.stacks[0].name} is set up.` : 'Choose your platforms and plugins. EmThreat puts trends that touch them first and alerts on them.',
+      actions: [['Create a stack', () => openStackEditor(null)]] },
+    { done: localStorage.getItem('emthreat.hunted') === '1', title: 'Run your first hunt',
+      text: 'On My stack or any software page, Hunt on my servers gives Splunk, Sentinel and Elastic queries, Sigma and YARA rules for what is trending.',
+      actions: [['Go to my stack', () => { location.hash = '#/stack'; }]] },
+  ];
+}
+
+function openGuide() {
+  const list = document.getElementById('guide-steps');
+  list.replaceChildren(...guideSteps().map((step, i) => h('li', { class: step.done ? 'done' : '' },
+    h('span', { class: 'mark', 'aria-hidden': 'true' }, step.done ? '✓' : String(i + 1)),
+    h('div', { class: 'body' }, h('strong', {}, step.title), step.done ? h('span', { class: 'muted' }, ' · done') : null,
+      h('p', { class: 'muted' }, step.text),
+      step.done ? null : h('div', {}, step.actions.flatMap(([label, fn], j) => [j ? ' ' : '', h('button', { type: 'button', class: j ? 'small ghost' : 'small',
+        onclick: () => { document.getElementById('guide-dialog').close(); fn(); } }, label)]))))));
+  document.getElementById('guide-dialog').showModal();
+}
+
+function maybeShowGuide() {
+  if (localStorage.getItem('emthreat.guide') === 'dismissed') return;
+  if (guideSteps().every((s) => s.done)) return;
+  if (sessionStorage.getItem('emthreat.guide.shown')) return;
+  sessionStorage.setItem('emthreat.guide.shown', '1');
+  openGuide();
+}
+
+document.getElementById('guide-button').addEventListener('click', openGuide);
+document.getElementById('guide-dismiss').addEventListener('click', () => {
+  localStorage.setItem('emthreat.guide', 'dismissed');
+  document.getElementById('guide-dialog').close();
+});
+
+// ---------- keyboard ----------
+
+document.getElementById('keys-button').addEventListener('click', () => document.getElementById('keys-dialog').showModal());
+let pendingG = 0;
+document.addEventListener('keydown', (e) => {
+  const t = e.target;
+  const typing = t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
+  if (e.key === 'Escape' && t && t.id === 'search-input') { t.blur(); return; }
+  if (typing || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('dialog[open]')) return;
+  const now = Date.now();
+  if (pendingG && now - pendingG < 1200) {
+    pendingG = 0;
+    const to = { s: '#/stack', a: '#/software', u: '#/unmapped' }[e.key];
+    if (to) { e.preventDefault(); location.hash = to; }
+    return;
+  }
+  if (e.key === '/') { e.preventDefault(); const inp = document.getElementById('search-input'); inp.focus(); inp.select(); }
+  else if (e.key === '?') { e.preventDefault(); document.getElementById('keys-dialog').showModal(); }
+  else if (e.key === 'g') { pendingG = now; }
+  else if (e.key === 'f') { e.preventDefault(); openFeeds(); }
+  else if (e.key === 'v') { e.preventDefault(); openViews(); }
+  else if (e.key === 'h' && app.pageHunt) { e.preventDefault(); app.pageHunt(); }
+});
+
 // ---------- router ----------
 
 async function route() {
@@ -835,6 +1143,7 @@ async function route() {
   const [, page, ...rest] = hash.split('/');
   for (const a of document.querySelectorAll('nav a')) a.classList.toggle('active', a.dataset.nav === page || (page === 'software' && a.dataset.nav === 'software'));
   if (page !== 'search') document.getElementById('search-input').value = '';
+  app.pageHunt = null;
   let el;
   try {
     if (page === 'software' && rest.length) el = await viewDetail(decodeURIComponent(rest.join('/')));
@@ -849,4 +1158,4 @@ async function route() {
 }
 
 window.addEventListener('hashchange', () => { route(); window.scrollTo(0, 0); });
-loadState().then(route).catch((err) => { view.replaceChildren(h('div', { class: 'empty error' }, `Could not reach the EmThreat server: ${err.message}`)); });
+loadState().then(route).then(maybeShowGuide).catch((err) => { view.replaceChildren(h('div', { class: 'empty error' }, `Could not reach the EmThreat server: ${err.message}`)); });

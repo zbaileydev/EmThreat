@@ -4,6 +4,10 @@ kind = "cms"
 platform = "php"
 description = "Joomla and its predecessor Mambo. Third-party components (com_*) were the most common entry point in the UAB study."
 
+[[kev]]
+vendor = "Joomla!"
+product = "Joomla"
+
 [[fingerprint]]
 path = "administrator/components/"
 confidence = "high"

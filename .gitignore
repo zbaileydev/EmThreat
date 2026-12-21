@@ -6,3 +6,4 @@ dist/
 .venv/
 report.txt
 emthreat_graph.png
+scripts/siem_check/pack.json

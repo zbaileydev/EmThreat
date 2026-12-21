@@ -3,6 +3,10 @@ name = "Drupal"
 kind = "cms"
 platform = "php"
 
+[[kev]]
+vendor = "Drupal"
+product = "core"
+
 [[fingerprint]]
 path = "sites/default/files/"
 confidence = "high"

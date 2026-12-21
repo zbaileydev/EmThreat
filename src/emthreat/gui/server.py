@@ -9,13 +9,16 @@ from pathlib import Path
 
 from ..analysis import CHART_WEEKS, WINDOW_DAYS, Analysis
 from ..catalog import KINDS, Catalog, CatalogError, add_user_label, data_home
+from ..exploits import KevError, cve_links, download_kev, earliest_reference, kev_path, load_kev
 from ..feeds import BY_NAME
 from ..hunt import FORMAT_TITLES, FORMATS as HUNT_FORMATS, HOT, build_pack
-from ..ingest import feed_overview, run_feeds
+from ..ingest import feed_health, feed_overview, run_feeds
 from ..keys import KeyStore
 from ..records import THREAT_TYPES
 from ..search import SearchError, search
 from ..stacks import find_stack, load_stacks, save_stacks
+from ..suggest import suggest
+from ..views import load_views, save_views
 from ..store import FORMATS, Store, decode_bytes, guess_format
 
 try:
@@ -42,6 +45,24 @@ class State:
         self._catalog = None
         self._catalog_key = None
         self._cache = {}
+        self._kev = None
+        self._kev_key = None
+
+    def kev(self):
+        '''The saved KEV catalog (reloaded when the file changes), or None.'''
+        path = kev_path(self.home)
+        key = path.stat().st_mtime_ns if path.exists() else None
+        if key != self._kev_key:
+            self._kev = load_kev(self.home) if key else None
+            self._kev_key = key
+        return self._kev
+
+    def exploit_summary(self, software_id):
+        catalog = self.catalog()
+        sw = catalog.get(software_id)
+        kev = self.kev()
+        return {"kev": kev.summary(sw, catalog) if kev and sw else None,
+                "disclosed": earliest_reference(sw)}
 
     def catalog(self):
         key = self.user_catalog.stat().st_mtime_ns if self.user_catalog.exists() else None
@@ -88,19 +109,25 @@ def create_app(home=None):
         return {
             "summary": analysis.summary(),
             "sources": state.store.sources(),
+            "total": state.store.count(),
             "stacks": state.stacks(),
             "catalog": families,
             "kinds": list(KINDS),
             "threats": list(THREAT_TYPES),
             "home": str(state.home),
+            "views": load_views(state.home),
+            "health": feed_health(state.store, state.home, state.keys),
+            "kev": state.kev().info() if state.kev() else None,
         }
 
     @app.get("/api/software")
     def list_software(source: str = "", window: int = WINDOW_DAYS, threat: str = "",
                       weeks: int = CHART_WEEKS, hidden: bool = False):
         analysis = state.analysis(source, window, threat)
-        return {"weeks": [w.isoformat() for w in analysis.weeks(weeks)],
-                "software": analysis.software_rows(include_hidden=hidden, chart_weeks=weeks)}
+        rows = analysis.software_rows(include_hidden=hidden, chart_weeks=weeks)
+        for row in rows:
+            row.update(state.exploit_summary(row["id"]))
+        return {"weeks": [w.isoformat() for w in analysis.weeks(weeks)], "software": rows}
 
     @app.get("/api/software/{software_id:path}")
     def software_detail(software_id: str, source: str = "", window: int = WINDOW_DAYS,
@@ -109,14 +136,23 @@ def create_app(home=None):
         detail = analysis.detail(software_id, chart_weeks=weeks)
         if detail is None:
             raise HTTPException(404, f"{software_id} was not seen in the data")
+        catalog = state.catalog()
+        sw = catalog.get(software_id)
+        kev = state.kev()
+        detail["exploits"] = {
+            "kev": kev.match(sw, catalog) if kev and sw else [],
+            "cves": cve_links(sw),
+            "disclosed": earliest_reference(sw),
+            "kev_info": kev.info() if kev else None,
+        }
         return detail
 
     @app.get("/api/unmapped")
     def unmapped(source: str = "", window: int = WINDOW_DAYS, threat: str = "",
                  min_domains: int = 2, min_urls: int = 2):
         analysis = state.analysis(source, window, threat)
-        return {"patterns": analysis.unmapped(min_urls=max(1, min_urls),
-                                              min_domains=max(1, min_domains))}
+        patterns = analysis.unmapped(min_urls=max(1, min_urls), min_domains=max(1, min_domains))
+        return {"patterns": suggest(analysis, patterns, state.kev())}
 
     @app.get("/api/search")
     def run_search(q: str = "", source: str = "", window: int = WINDOW_DAYS, threat: str = "",
@@ -187,6 +223,21 @@ def create_app(home=None):
     def list_feeds():
         return {"feeds": feed_overview(state.store, state.home, state.keys)}
 
+    @app.get("/api/health")
+    def health():
+        kev = state.kev()
+        return {**feed_health(state.store, state.home, state.keys),
+                "kev": kev.info() if kev else None}
+
+    @app.post("/api/kev/update")
+    def update_kev():
+        try:
+            kev = download_kev(state.home)
+        except KevError as error:
+            raise HTTPException(502, str(error))
+        state._kev_key = None
+        return {"kev": kev.info()}
+
     @app.put("/api/keys/{feed}")
     def put_keys(feed: str, body: dict = Body(...)):
         if feed not in BY_NAME and feed != "ipinfo":
@@ -245,6 +296,24 @@ def create_app(home=None):
     def delete_stack(name: str):
         state.save_stacks([s for s in state.stacks() if s["name"] != name])
         return {"stacks": state.stacks()}
+
+    @app.put("/api/views/{name}")
+    def put_view(name: str, body: dict = Body(...)):
+        new_name = str(body.get("name") or name).strip()[:60]
+        if not new_name:
+            raise HTTPException(400, "view name is empty")
+        view = {"name": new_name}
+        for key in ("window", "source", "threat", "stack", "route"):
+            view[key] = str(body.get(key) or "")[:200]
+        views = [v for v in load_views(state.home) if v["name"] not in (name, new_name)]
+        views.append(view)
+        save_views(state.home, views)
+        return {"views": load_views(state.home)}
+
+    @app.delete("/api/views/{name}")
+    def delete_view(name: str):
+        save_views(state.home, [v for v in load_views(state.home) if v["name"] != name])
+        return {"views": load_views(state.home)}
 
     @app.post("/api/labels")
     def add_label(body: dict = Body(...)):

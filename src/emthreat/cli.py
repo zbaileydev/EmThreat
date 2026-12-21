@@ -205,14 +205,31 @@ def feeds_main(argv):
     parser = argparse.ArgumentParser(prog="emthreat feeds",
                                      description="List the feeds EmThreat can fetch and their setup.")
     home_arg(parser)
+    parser.add_argument("--health", action="store_true",
+                        help="Show each feed's health: last fetch, errors and the last 7 days' volume.")
     args = parser.parse_args(argv)
-    from .ingest import feed_overview
+    from .ingest import feed_health, feed_overview
     home = resolve_home(args.home)
     store = open_store(home)
     try:
-        rows = feed_overview(store, home)
+        if args.health:
+            health = feed_health(store, home)
+        else:
+            rows = feed_overview(store, home)
     finally:
         store.close()
+    if args.health:
+        if not health["feeds"]:
+            print("No feeds set up and no data yet. Run 'emthreat ingest' or 'emthreat import FILE'.")
+            return 0
+        print(f"Overall: {health['overall']}")
+        for f in health["feeds"]:
+            last = f"{f['ago']} ago" if f["ago"] else "never"
+            print(f"{f['name']:<18} {f['status']:<7} last {last:<14} stored {f['stored']:>7}  "
+                  f"last {health['days']} days {f['recent_imported']:>6} imported")
+            if f["reason"] and f["status"] != "ok":
+                print(f"{'':<18} {f['reason']}")
+        return 0 if health["overall"] in ("ok", "never") else 1
     for f in rows:
         state = "ready" if f["configured"] else "needs " + ", ".join(f["missing"])
         paid = " (paid)" if f["paid"] else ""
@@ -220,6 +237,65 @@ def feeds_main(argv):
         print(f"{f['name']:<18} {state:<28} stored {f['stored']:>7}  last fetch {last}{paid}")
         if f["last_error"]:
             print(f"{'':<18} last error: {f['last_error']}")
+    return 0
+
+
+def kev_main(argv):
+    parser = argparse.ArgumentParser(
+        prog="emthreat kev",
+        description="Exploit context from the CISA Known Exploited Vulnerabilities catalog: "
+                    "download it, then list the exploited CVEs for software EmThreat maps.")
+    home_arg(parser)
+    parser.add_argument("software", nargs="*",
+                        help="Software ids to show (default: every software seen in the window "
+                             "that has a KEV entry).")
+    parser.add_argument("--update", action="store_true", help="Download the latest KEV catalog first.")
+    parser.add_argument("--url", help="Download from this URL instead of cisa.gov.")
+    window_arg(parser)
+    args = parser.parse_args(argv)
+    from .catalog import Catalog
+    from .exploits import KevError, download_kev, load_kev
+    home = resolve_home(args.home)
+    if args.update or args.url:
+        try:
+            kev = download_kev(home, url=args.url)
+        except KevError as error:
+            print(f"emthreat: error: {error}", file=sys.stderr)
+            return 2
+        print(f"Saved KEV catalog {kev.version} ({len(kev)} CVEs) to {kev.path}.")
+    else:
+        kev = load_kev(home)
+        if kev is None:
+            print("emthreat: error: no KEV catalog yet; run 'emthreat kev --update'.", file=sys.stderr)
+            return 2
+    info = kev.info()
+    if info["stale"]:
+        print(f"Note: the KEV catalog is {info['age_days']} days old; run 'emthreat kev --update'.")
+    catalog = Catalog.load(user_file=os.path.join(home, "user_catalog.toml"))
+    ids = args.software
+    if not ids:
+        analysis = load_analysis(home, window=args.window)
+        ids = [r["id"] for r in analysis.software_rows()]
+    shown = 0
+    for sid in ids:
+        sw = catalog.get(sid)
+        if sw is None:
+            print(f"{sid}: not in the catalog")
+            continue
+        entries = kev.match(sw, catalog)
+        if not entries:
+            if args.software:
+                print(f"{sw.name}: no known exploited CVEs in KEV")
+            continue
+        shown += 1
+        print(f"{sw.name} ({sid}): {len(entries)} known exploited")
+        for e in entries:
+            flags = " ransomware" if e["ransomware"] else ""
+            lead = " (name match, check it)" if e["match"] == "name" else ""
+            print(f"  {e['cve']:<16} added {e['date_added']}  {e['name']}{flags}{lead}")
+            print(f"  {'':<16} {e['url']}")
+    if not shown and not args.software:
+        print("No software seen in the window has a KEV entry.")
     return 0
 
 
@@ -569,6 +645,7 @@ def watch_main(argv):
 SUBCOMMANDS = {
     "ingest": ingest_main,
     "feeds": feeds_main,
+    "kev": kev_main,
     "keys": keys_main,
     "enrich": enrich_main,
     "export": export_main,
