@@ -10,6 +10,7 @@ Raw downloads are kept under raw/<feed>/ (the last few per feed) so a run can
 be re-parsed or audited offline.
 '''
 import json
+from datetime import timedelta
 from pathlib import Path
 
 from .enrich import EnrichError, Enricher, database_paths, ip_from_host, resolve_hosts
@@ -191,6 +192,76 @@ def feed_overview(store, home, keys=None):
         })
         rows.append(info)
     return rows
+
+
+HEALTH_DAYS = 7
+STALE_AFTER = timedelta(hours=36)
+HEALTH_ORDER = ("error", "stale", "never", "ok")
+
+
+def feed_health(store, home, keys=None, now=None, days=HEALTH_DAYS):
+    '''
+    One row per feed that is set up or has data, for the GUI header and
+    'emthreat feeds --health': status (ok, stale, error or never), the last
+    fetch or import, the last error, rows stored and the last `days` days'
+    volume. Sources imported from files appear too, without a fetch.
+
+    A feed is stale when nothing arrived for three of its update cycles, or
+    36 hours, whichever is longer; a stale or broken feed makes the trend
+    counts look quieter than they are, which is what analysts need to know.
+    '''
+    keys = keys or KeyStore(home)
+    now = now or utcnow()
+    state = FeedState(home)
+    stats = store.source_health(now - timedelta(days=days))
+    rows = []
+    seen = set()
+    for feed in feeds(keys):
+        saved = state.get(feed.name)
+        stat = stats.get(feed.name)
+        if not feed.configured() and not stat and not saved:
+            continue
+        seen.add(feed.name)
+        rows.append(_health_row(feed.name, feed.title, feed.min_interval, saved, stat, now,
+                                configured=feed.configured(), missing=feed.missing()))
+    for source, stat in sorted(stats.items()):
+        if source not in seen:
+            rows.append(_health_row(source, source, None, {}, stat, now, configured=True,
+                                    missing=[], imported=True))
+    overall = min((r["status"] for r in rows), key=HEALTH_ORDER.index) if rows else "never"
+    return {"feeds": rows, "overall": overall, "days": days, "as_of": now.isoformat()}
+
+
+def _health_row(name, title, interval, saved, stat, now, configured, missing, imported=False):
+    stat = stat or {}
+    last_fetch = parse_time(saved.get("last_fetch"))
+    last_import = parse_time(stat.get("last_import"))
+    last_error_at = parse_time(saved.get("last_error_at"))
+    last_error = saved.get("last_error") or ""
+    last = max((t for t in (last_fetch, last_import) if t), default=None)
+    limit = max(STALE_AFTER, 3 * interval) if interval else STALE_AFTER
+    if not configured:
+        status, reason = "error", f"needs {', '.join(missing)}"
+    elif last_error and (last_fetch is None or (last_error_at and last_error_at >= last_fetch)):
+        status, reason = "error", last_error
+    elif last is None:
+        status, reason = "never", "not fetched yet"
+    elif now - last > limit:
+        status, reason = "stale", f"nothing new for {_ago(now - last)}"
+    else:
+        status, reason = "ok", ""
+    return {
+        "name": name, "title": title, "status": status, "reason": reason,
+        "imported": imported, "configured": configured,
+        "last_fetch": last_fetch.isoformat() if last_fetch else None,
+        "last_import": last_import.isoformat() if last_import else None,
+        "last_activity": last.isoformat() if last else None,
+        "ago": _ago(now - last) if last else "",
+        "last_error": last_error,
+        "stored": stat.get("stored", 0),
+        "recent_imported": stat.get("recent_imported", 0),
+        "recent_submitted": stat.get("recent_submitted", 0),
+    }
 
 
 def _ago(delta):

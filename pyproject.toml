@@ -22,7 +22,7 @@ gui = [
     "python-multipart>=0.0.6",
 ]
 enrich = ["maxminddb>=2.0"]
-dev = ["pytest", "httpx", "pyyaml", "yara-python"]
+dev = ["pytest", "httpx", "pyyaml", "yara-python", "stix2"]
 
 [project.scripts]
 emthreat = "emthreat.cli:main"

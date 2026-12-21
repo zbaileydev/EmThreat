@@ -28,6 +28,14 @@ A family file looks like this:
       [[software.reference]]
       title = "..."
       url = "https://..."
+      [[software.kev]]
+      vendor = "VirtueMart"
+
+``kev`` entries tie a software to the CISA Known Exploited Vulnerabilities
+catalog: ``vendor`` must equal a KEV ``vendorProject`` and ``product``, when
+given, must appear in its ``product`` (both compared case- and
+punctuation-insensitively). ``cves = ["CVE-..."]`` lists CVE ids to link
+whether or not they are in KEV.
 
 A fingerprint path is a run of directory names. It matches a URL when the
 same run appears anywhere in the URL's directories (case-insensitive), or
@@ -84,6 +92,8 @@ class Software:
     references: list = field(default_factory=list)
     parent: str = ""                 # "" for a family, else the family id
     user_defined: bool = False
+    kev: list = field(default_factory=list)      # [(vendor, product)] for KEV matching
+    cves: list = field(default_factory=list)     # CVE ids to link
 
     @property
     def is_family(self):
@@ -96,6 +106,7 @@ class Software:
             "platform": self.platform, "description": self.description,
             "references": [r.__dict__ for r in self.references],
             "user_defined": self.user_defined,
+            "cves": list(self.cves),
         }
 
 
@@ -234,7 +245,8 @@ class Catalog:
             self.software[fid] = Software(
                 id=fid, name=data["name"], kind=data["kind"], family=fid,
                 platform=data.get("platform", ""), description=data.get("description", ""),
-                references=_references(data), user_defined=user_defined)
+                references=_references(data), user_defined=user_defined,
+                kev=_kev(data), cves=_cves(data))
         for fp in data.get("fingerprint", []):
             if "path" not in fp:
                 raise CatalogError(f"{fid}: fingerprint is missing a path")
@@ -251,7 +263,7 @@ class Catalog:
                 id=sid, name=sw["name"], kind=kind, family=fid, parent=fid,
                 platform=sw.get("platform", self.software[fid].platform),
                 description=sw.get("description", ""), references=_references(sw),
-                user_defined=user_defined)
+                user_defined=user_defined, kev=_kev(sw), cves=_cves(sw))
 
     @staticmethod
     def _check_kind(sid, kind):
@@ -344,6 +356,26 @@ def _references(data):
             raise CatalogError(f"{data.get('id')}: reference is missing a title")
         refs.append(Reference(ref["title"], ref.get("url", ""), str(ref.get("date", ""))))
     return refs
+
+
+_CVE = re.compile(r"CVE-\d{4}-\d{4,}")
+
+
+def _kev(data):
+    out = []
+    for entry in data.get("kev", []):
+        if not isinstance(entry, dict) or not entry.get("vendor"):
+            raise CatalogError(f"{data.get('id')}: kev entry needs a vendor")
+        out.append((str(entry["vendor"]), str(entry.get("product", ""))))
+    return out
+
+
+def _cves(data):
+    cves = [str(c).strip().upper() for c in data.get("cves", [])]
+    bad = [c for c in cves if not _CVE.fullmatch(c)]
+    if bad:
+        raise CatalogError(f"{data.get('id')}: not a CVE id: {', '.join(bad)}")
+    return cves
 
 
 # ---- user catalog -------------------------------------------------------

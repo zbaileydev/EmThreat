@@ -13,11 +13,15 @@
     <a href="#/stack" data-nav="stack">My stack</a>
     <a href="#/software" data-nav="software">Software</a>
     <a href="#/unmapped" data-nav="unmapped">Unmapped paths</a>
+    <a href="#/triage" data-nav="triage">Triage</a>
+    <a href="#/kits" data-nav="kits">Kits</a>
+    <a href="#/dashboard" data-nav="dashboard">Dashboard</a>
   </nav>
   <form id="search-form" class="search" role="search">
-    <input id="search-input" type="search" placeholder="Search IP, CIDR, AS, host, URL…" aria-label="Search the history" autocomplete="off">
+    <input id="search-input" type="search" placeholder="Search IP, AS, host, URL… ( / )" aria-label="Search the history (press / to focus)" autocomplete="off" aria-keyshortcuts="/">
   </form>
   <div class="controls">
+    <label>View <select id="view-select" title="Saved views: named filter sets"></select></label>
     <label>Stack <select id="stack-select"></select></label>
     <button id="edit-stack" type="button" class="ghost">Edit</button>
     <label>Window <select id="window-select">
@@ -33,8 +37,12 @@
     </select></label>
     <button id="feeds-button" type="button">Feeds</button>
     <button id="import-button" type="button" class="ghost">Import file</button>
+    <button id="guide-button" type="button" class="ghost" title="Getting started guide">Guide</button>
+    <button id="keys-button" type="button" class="ghost" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
+    <span id="user-box" class="user-box" hidden></span>
   </div>
 </header>
+<div id="health" class="health" aria-label="Feed health"></div>
 <div id="summary" class="summary"></div>
 <main id="view" aria-live="polite"></main>
 
@@ -62,6 +70,11 @@
       <summary>IP, ASN and country enrichment</summary>
       <p class="muted">Feeds that give only URLs get ASN and country from a local IPinfo Lite database. Save a free token from <a href="https://ipinfo.io/lite" target="_blank" rel="noopener noreferrer">ipinfo.io/lite</a>, then run <code>emthreat enrich --download</code> once (needs <code>pip install 'emthreat[enrich]'</code>).</p>
       <div class="key-row"><input type="password" id="ipinfo-token" placeholder="IPinfo Lite token" autocomplete="off"><button type="button" class="small" id="ipinfo-save">Save token</button></div>
+    </details>
+    <details class="card" id="kev-card">
+      <summary>Exploit context (CISA KEV)</summary>
+      <p class="muted">EmThreat links mapped software to CVEs in the CISA <a href="https://www.cisa.gov/known-exploited-vulnerabilities-catalog" target="_blank" rel="noopener noreferrer">Known Exploited Vulnerabilities</a> catalog. It is free and updated on weekdays; EmThreat keeps a copy in <code>kev.json</code> in your EmThreat folder. <code>emthreat kev --update</code> does the same from the command line.</p>
+      <div class="key-row"><span id="kev-status" class="muted"></span><button type="button" class="small" id="kev-update">Update KEV now</button></div>
     </details>
     <label class="inline"><input type="checkbox" id="feeds-force"> Fetch even if a feed was fetched recently</label>
     <label class="inline"><input type="checkbox" id="feeds-resolve"> Look up missing IPs in DNS (slow; contacts attacker DNS)</label>
@@ -137,6 +150,77 @@
   </form>
 </dialog>
 
+<dialog id="views-dialog">
+  <form method="dialog" id="views-form">
+    <h2>Saved views</h2>
+    <p class="muted">A view remembers the window, source, threat type, stack and page you are on, so you can come back to it in one click.</p>
+    <label>Name <input name="name" id="view-name" required maxlength="60" placeholder="e.g. WordPress, URLhaus, 14 days"></label>
+    <p id="view-current" class="muted"></p>
+    <div id="views-list" class="views-list"></div>
+    <p id="views-error" class="error"></p>
+    <div class="actions"><button value="cancel" formnovalidate class="ghost">Close</button><button id="view-save" value="default">Save current view</button></div>
+  </form>
+</dialog>
+
+<dialog id="guide-dialog">
+  <form method="dialog">
+    <h2>Getting started</h2>
+    <p class="muted">Three steps from nothing to a hunt on your own servers. You can reopen this from Guide in the top bar.</p>
+    <ol id="guide-steps" class="guide-steps"></ol>
+    <p class="muted">Tip: press <kbd>?</kbd> for keyboard shortcuts, and <kbd>/</kbd> to search any IP, network, host or URL.</p>
+    <div class="actions"><button id="guide-dismiss" type="button" class="ghost">Don't show again</button><button value="cancel">Close</button></div>
+  </form>
+</dialog>
+
+<dialog id="keys-dialog">
+  <form method="dialog">
+    <h2>Keyboard shortcuts</h2>
+    <table class="keys">
+      <tr><td><kbd>/</kbd></td><td>Search the history</td></tr>
+      <tr><td><kbd>g</kbd> then <kbd>s</kbd></td><td>My stack</td></tr>
+      <tr><td><kbd>g</kbd> then <kbd>a</kbd></td><td>All software</td></tr>
+      <tr><td><kbd>g</kbd> then <kbd>u</kbd></td><td>Unmapped paths</td></tr>
+      <tr><td><kbd>g</kbd> then <kbd>t</kbd></td><td>Triage</td></tr>
+      <tr><td><kbd>g</kbd> then <kbd>k</kbd></td><td>Kit clusters</td></tr>
+      <tr><td><kbd>g</kbd> then <kbd>d</kbd></td><td>Dashboard</td></tr>
+      <tr><td><kbd>f</kbd></td><td>Feeds</td></tr>
+      <tr><td><kbd>h</kbd></td><td>Hunt on my servers for the page you are on</td></tr>
+      <tr><td><kbd>v</kbd></td><td>Save the current view</td></tr>
+      <tr><td><kbd>?</kbd></td><td>This list</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>Leave the search box or close a dialog</td></tr>
+    </table>
+    <div class="actions"><button value="cancel">Close</button></div>
+  </form>
+</dialog>
+
+<dialog id="login-dialog" class="login">
+  <form id="login-form">
+    <h2>Sign in to EmThreat</h2>
+    <p class="muted">This EmThreat server is shared by your team. Ask an admin for an account.</p>
+    <label>User name <input name="name" autocomplete="username" required></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+    <p id="login-error" class="error"></p>
+    <div class="actions"><button id="login-submit" type="submit">Sign in</button></div>
+  </form>
+</dialog>
+
+<dialog id="users-dialog" class="wide">
+  <form method="dialog" id="users-form">
+    <h2>Users</h2>
+    <p class="muted">Viewers read and export. Analysts also triage, label paths, edit stacks and fetch feeds. Admins also manage feed keys and users. Changing a role or password signs that person out.</p>
+    <div id="users-list" class="views-list"></div>
+    <h3>Add a user</h3>
+    <div class="grid3">
+      <label>Name <input id="new-user-name" autocomplete="off"></label>
+      <label>Password (10+ characters) <input id="new-user-password" type="password" autocomplete="new-password"></label>
+      <label>Role <select id="new-user-role"><option>viewer</option><option selected>analyst</option><option>admin</option></select></label>
+    </div>
+    <p id="users-error" class="error"></p>
+    <div class="actions"><button value="cancel" formnovalidate class="ghost">Close</button><button id="user-add" type="button">Add user</button></div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 <div id="tooltip" class="tooltip" role="status" hidden></div>
 <script src="/static/app.js"></script>
 </body>

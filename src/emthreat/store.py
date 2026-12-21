@@ -61,7 +61,10 @@ class Store:
         self.path = str(path)
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(self.path, check_same_thread=False)
+        self.db = sqlite3.connect(self.path, check_same_thread=False, timeout=30)
+        if self.path != ":memory:":
+            # A team server and 'emthreat watch' can share one file.
+            self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
         have = {row[1] for row in self.db.execute("PRAGMA table_info(observations)")}
         for name, kind in EXTRA_COLUMNS:
@@ -72,6 +75,13 @@ class Store:
 
     def close(self):
         self.db.close()
+
+    @property
+    def triage(self):
+        if getattr(self, "_triage", None) is None:
+            from .triage import Triage
+            self._triage = Triage(self.db)
+        return self._triage
 
     # ---- writing -------------------------------------------------------
 
@@ -145,6 +155,22 @@ class Store:
     def source_counts(self):
         return {source: (count, last) for source, count, last in self.db.execute(
             "SELECT source, COUNT(*), MAX(imported_at) FROM observations GROUP BY source")}
+
+    def source_health(self, since):
+        '''
+        Per source: rows stored, the last import time, rows imported since
+        `since` and rows submitted since `since` (the feed's recent volume).
+        '''
+        stamp = since.isoformat()
+        out = {}
+        for source, count, last, added, submitted in self.db.execute(
+                "SELECT source, COUNT(*), MAX(imported_at), "
+                "SUM(CASE WHEN imported_at >= ? THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN submitted_at >= ? THEN 1 ELSE 0 END) "
+                "FROM observations GROUP BY source", (stamp, stamp)):
+            out[source] = {"stored": count, "last_import": last, "recent_imported": added or 0,
+                           "recent_submitted": submitted or 0}
+        return out
 
     def _where(self, since=None, until=None, source=None, threat=None):
         sql, args = " WHERE 1=1", []

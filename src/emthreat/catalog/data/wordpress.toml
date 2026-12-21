@@ -4,6 +4,10 @@ kind = "cms"
 platform = "php"
 description = "Blogging platform and CMS. Phishing pages are often dropped through vulnerable plugins, themes or writable upload folders."
 
+[[kev]]
+vendor = "WordPress"
+product = "core"
+
 [[fingerprint]]
 path = "wp-content/"
 confidence = "high"
