@@ -1,0 +1,39 @@
+# EmThreat for a team: one server with sign-in, plus a watcher that fetches
+# feeds and sends stack alerts. Both share the history in the emthreat-data
+# volume.
+#
+#   EMTHREAT_ADMIN_PASSWORD='a long password' docker compose up -d
+#
+# then open http://localhost:8765/ and sign in as admin. Add people with
+#   docker compose exec emthreat emthreat users add NAME --role analyst
+# Put it behind an HTTPS reverse proxy before exposing it beyond your network,
+# and set EMTHREAT_SECURE_COOKIES=1.
+services:
+  emthreat:
+    build: .
+    image: emthreat:latest
+    command: ["serve"]
+    ports:
+      - "8765:8765"
+    environment:
+      EMTHREAT_ADMIN_USER: ${EMTHREAT_ADMIN_USER:-admin}
+      EMTHREAT_ADMIN_PASSWORD: ${EMTHREAT_ADMIN_PASSWORD:?set EMTHREAT_ADMIN_PASSWORD for the first admin}
+      EMTHREAT_SECURE_COOKIES: ${EMTHREAT_SECURE_COOKIES:-0}
+    volumes:
+      - emthreat-data:/data
+    restart: unless-stopped
+
+  watcher:
+    image: emthreat:latest
+    command: ["watch", "--interval", "30m"]
+    environment:
+      # Space separated slack:URL teams:URL webhook:URL
+      EMTHREAT_NOTIFY: ${EMTHREAT_NOTIFY:-}
+    volumes:
+      - emthreat-data:/data
+    depends_on:
+      - emthreat
+    restart: unless-stopped
+
+volumes:
+  emthreat-data:

@@ -1,6 +1,6 @@
 ![EmThreat Logo](https://imgur.com/Hv703W4.png)
 
-# About EmThreat 1.8
+# About EmThreat 1.9
 Threat Intelligence tool utilizing a CLI interface to detect emerging threats by analyzing reports from phishing feeds: PhishTank, URLhaus, OpenPhish, PhishStats, and paid feeds such as OpenPhish Premium and urlscan Pro. `emthreat ingest` fetches them directly; files downloaded by hand can be imported too.
 
 The goal of this tool is to quickly analyze the most common paths of phishing websites, which can be used to classify recently vulnerable software and provide immediate warning to security teams before wide-scale attacks are reported.
@@ -8,6 +8,13 @@ The goal of this tool is to quickly analyze the most common paths of phishing we
 This is built off of the amazing research done by [UAB's Center for Cyber Security][(https://www.uab.edu/cas/thecenter/images/Documents/Identifying-Vulnerable-Websites-by-Analysis-of-Common-Strings-in-Phishing-URLs.pdf](https://web.archive.org/web/20170810082219if_/http://www.uab.edu/cas/thecenter/images/Documents/Identifying-Vulnerable-Websites-by-Analysis-of-Common-Strings-in-Phishing-URLs.pdf))
 
 ## Updates
+
+### 1.9
+- **Triage.** Software, unmapped paths and indicators (IPs, hosts, AS numbers) get a status (new, investigating, benign, actioned), an owner, tags and notes, with a full history of who changed what. The *Triage* page lists them with filters and shows how many alerted items got a decision. `emthreat triage list|set|show` does the same from the shell. Hosts and IPs marked benign are left out of exports; software marked benign is not alerted again.
+- **Team mode.** `emthreat serve` (or `docker compose up`) runs one shared server with sign-in and three roles: viewers read, analysts triage and label, admins also manage users and feed keys. `emthreat users` adds people and prints API tokens for scripts.
+- **Exports for other tools.** STIX 2.1 bundles, MISP events, a CSV blocklist and a plain domain list, for one software or everything in the window, with a TLP marking. From the GUI (*Export*), the CLI (`emthreat export -f stix`) or the API, documented in [docs/API.md](docs/API.md) and at `/api/docs`.
+- **Briefs.** One click turns a software page or the week into a Markdown or PDF brief with charts, for people who do not open the tool (`emthreat brief -o week.pdf`).
+- **Alert tuning.** `emthreat watch` takes a minimum domain count, a minimum rise, which statuses alert, quiet hours and a daily digest, from flags or `alerts.toml`.
 
 ### 1.8
 - **Exploit context.** Software rows show known exploited CVEs from the CISA [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) catalog, with ransomware use, due dates and NVD links. KEV dates are marked on each software's trend chart, so the lag between disclosure and attack shows. `emthreat kev --update` downloads the catalog; `emthreat kev` lists what applies to the software you are seeing.
@@ -238,6 +245,64 @@ Fields: `ip:`, `asn:`, `host:`, `url:`, `country:`, `brand:` (or `target:`), `so
 
 ![Search](docs/gui-search.png)
 
+## Team mode
+
+One server for the whole team, with sign-in. The quickest way is Docker:
+
+```
+EMTHREAT_ADMIN_PASSWORD='a long password' docker compose up -d
+docker compose exec emthreat emthreat users add ana --role analyst
+```
+
+This starts the GUI on port 8765 and a watcher that fetches feeds every 30 minutes and sends stack alerts; both share the history in a volume. Without Docker:
+
+```
+emthreat users add zach --role admin      # prompts for the password
+emthreat serve --port 8765                # listens on all addresses, sign-in required
+```
+
+| Role | Can |
+|---|---|
+| viewer | read everything, export, download briefs |
+| analyst | also triage, label paths, import files, fetch feeds, save stacks and views |
+| admin | also add and remove users and set feed keys |
+
+Sessions last 12 hours and end when a user's password or role changes. Five wrong passwords lock that name out for 30 seconds. Changes from a browser must come from the same site. `emthreat gui` stays a local, single-user app on 127.0.0.1 with no sign-in; it refuses to listen on another address without `--auth`. Put the server behind an HTTPS reverse proxy before exposing it beyond your network, and set `EMTHREAT_SECURE_COOKIES=1`.
+
+### Triage
+
+```
+emthreat triage set software phpunit --status investigating --owner ana --tags web
+emthreat triage set indicator host:cdn.partner.example --status benign --notes "our CDN"
+emthreat triage list --status investigating
+emthreat triage show software phpunit                 # with history
+```
+
+In the GUI every software page, unmapped path and search result has a *Team decision* panel, and the *Triage* page (`g t`) lists everything with its status. The tile on that page shows the share of alerted items that got a decision.
+
+![Triage page](docs/gui-triage.png)
+
+![Team decision on a software page](docs/gui-team-decision.png)
+
+### Exports and the API
+
+```
+emthreat export -f stix -s phpunit --tlp amber -o phpunit.stix.json
+emthreat export -f misp -o week.misp.json
+emthreat export -f blocklist -o block.csv
+emthreat users token soar-bot --days 90         # token for a SOAR playbook
+curl -H "Authorization: Bearer $TOKEN" "https://emthreat.example/api/export/stix?software=phpunit"
+```
+
+See [docs/API.md](docs/API.md) for the routes a SOAR or SIEM integration needs. Every route is also listed at `/api/docs`.
+
+### Briefs
+
+```
+emthreat brief -o week.pdf                    # this week: what rose, your stacks, decisions
+emthreat brief -s phpunit -o phpunit.md       # one software
+```
+
 ## Alerts
 
 ```
@@ -248,6 +313,19 @@ emthreat watch --once --dry-run        # print what would be sent
 ```
 
 Each cycle fetches the feeds that are due, re-runs the analysis and sends one message per stack listing the items that turned new or emerging, with their paths and references. `teams:` takes a Teams Workflows webhook URL and sends an Adaptive Card; `webhook:` posts JSON (`event`, `stack`, `items`, `summary`) for a SOAR or ticketing tool. An item is alerted once per status, and again if its domains in the window double. Webhook URLs are secrets: keep them in `EMTHREAT_NOTIFY` rather than on the command line.
+
+To cut noise, tune what alerts, with flags or in `alerts.toml` in the history folder:
+
+```toml
+min_domains = 3            # ignore items seen on fewer domains in the window
+min_change = 3.0           # emerging items must be at least 3x their baseline
+statuses = ["new", "emerging"]
+quiet_hours = "22:00-07:00"  # hold alerts at night, send them together after
+digest = "08:30"           # or: one message a day at this time
+timezone = "Europe/London"
+```
+
+Software triaged *benign* is not alerted again. Each alert is recorded against the item, so the *Triage* page can show how many alerts got a decision.
 
 ![Hunt](docs/gui-hunt.png)
 

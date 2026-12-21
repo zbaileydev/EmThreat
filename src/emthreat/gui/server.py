@@ -4,10 +4,17 @@ The EmThreat GUI: a local web app served on 127.0.0.1.
 Start it with ``emthreat gui``. The JSON API under /api is what the page in
 ``static/`` uses; it can also be scripted.
 '''
+import getpass
+import ipaddress
 import threading
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from ..analysis import CHART_WEEKS, WINDOW_DAYS, Analysis
+from ..auth import COOKIE, ROLES, SESSION_HOURS, AuthError, Users, load_secret, role_at_least
+from ..briefs import BriefError, software_brief, week_brief
+from ..exports import FORMATS as EXPORT_FORMATS, TLP, ExportError, render as render_export
+from ..triage import STATUSES as TRIAGE_STATUSES, TriageError
 from ..catalog import KINDS, Catalog, CatalogError, add_user_label, data_home
 from ..exploits import KevError, cve_links, download_kev, earliest_reference, kev_path, load_kev
 from ..feeds import BY_NAME
@@ -22,8 +29,8 @@ from ..views import load_views, save_views
 from ..store import FORMATS, Store, decode_bytes, guess_format
 
 try:
-    from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
-    from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+    from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+    from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
     from fastapi.staticfiles import StaticFiles
 except ImportError as error:  # pragma: no cover
     raise ImportError("The GUI needs extra packages: pip install 'emthreat[gui]'") from error
@@ -35,9 +42,12 @@ MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 class State:
     '''Holds the store, the catalog and a cache of the last analyses.'''
 
-    def __init__(self, home=None):
+    def __init__(self, home=None, auth=False, secure_cookies=False):
         self.home = Path(home) if home else data_home()
         self.store = Store(self.home / "history.db")
+        self.auth = auth
+        self.secure_cookies = secure_cookies
+        self.users = Users(self.store.db, load_secret(self.home) if auth else b"")
         self.keys = KeyStore(self.home)
         self.ingest_lock = threading.Lock()
         self.user_catalog = self.home / "user_catalog.toml"
@@ -94,10 +104,190 @@ class State:
         save_stacks(self.home, stacks)
 
 
-def create_app(home=None):
-    state = State(home)
-    app = FastAPI(title="EmThreat", docs_url="/api/docs", redoc_url=None)
+# Who may call what in team mode. Reads need a viewer; writes an analyst;
+# keys and users an admin. Without --auth there is one local user.
+OPEN = {("GET", "/api/session"), ("POST", "/api/login"), ("POST", "/api/logout")}
+ADMIN_PREFIXES = ("/api/keys", "/api/users")
+LOCAL_USER = {"name": getpass.getuser() if hasattr(getpass, "getuser") else "local", "role": "admin"}
+
+
+def needed_role(method, path):
+    if path.startswith(ADMIN_PREFIXES):
+        return "admin"
+    if method in ("POST", "PUT", "DELETE", "PATCH"):
+        return "analyst"
+    return "viewer"
+
+
+def create_app(home=None, auth=False, secure_cookies=False):
+    state = State(home, auth=auth, secure_cookies=secure_cookies)
+    app = FastAPI(title="EmThreat", docs_url="/api/docs", redoc_url=None,
+                  openapi_url="/api/openapi.json",
+                  description="The EmThreat API. Every page of the GUI uses it; SOAR tools can too. "
+                              "In team mode send the session cookie or an API token "
+                              "(`emthreat users token NAME`) as `Authorization: Bearer <token>`.")
     app.state.emthreat = state
+
+    @app.middleware("http")
+    async def authenticate(request: Request, call_next):
+        path = request.url.path
+        if not state.auth:
+            request.state.user = LOCAL_USER
+            return await call_next(request)
+        token = request.cookies.get(COOKIE)
+        header = request.headers.get("authorization", "")
+        if header.lower().startswith("bearer "):
+            token = header[7:].strip()
+        user = state.users.session(token)
+        request.state.user = user
+        if not path.startswith("/api") or (request.method, path) in OPEN:
+            return await call_next(request)
+        if user is None:
+            return JSONResponse({"detail": "sign in first"}, status_code=401)
+        if request.method in ("POST", "PUT", "DELETE", "PATCH") and not header:
+            origin = request.headers.get("origin")
+            if origin and urlsplit(origin).netloc != request.headers.get("host", ""):
+                return JSONResponse({"detail": "cross-site request refused"}, status_code=403)
+        role = needed_role(request.method, path)
+        if not role_at_least(user["role"], role):
+            return JSONResponse({"detail": f"needs the {role} role; you are {user['role']}"},
+                                status_code=403)
+        return await call_next(request)
+
+    def who(request):
+        user = getattr(request.state, "user", None) or LOCAL_USER
+        return user["name"]
+
+    # ---- sessions and users ------------------------------------------------
+
+    @app.get("/api/session")
+    def session(request: Request):
+        return {"auth": state.auth, "user": getattr(request.state, "user", None),
+                "roles": list(ROLES)}
+
+    @app.post("/api/login")
+    def login(request: Request, body: dict = Body(...)):
+        if not state.auth:
+            return {"auth": False, "user": LOCAL_USER}
+        client = request.client.host if request.client else ""
+        try:
+            token = state.users.login(str(body.get("name", "")), str(body.get("password", "")), client)
+        except AuthError as error:
+            raise HTTPException(401, str(error))
+        response = JSONResponse({"auth": True, "user": state.users.session(token)})
+        response.set_cookie(COOKIE, token, max_age=SESSION_HOURS * 3600, httponly=True,
+                            samesite="strict", secure=state.secure_cookies, path="/")
+        return response
+
+    @app.post("/api/logout")
+    def logout():
+        response = JSONResponse({"ok": True})
+        response.delete_cookie(COOKIE, path="/")
+        return response
+
+    @app.get("/api/users")
+    def list_users():
+        return {"users": state.users.list(), "roles": list(ROLES)}
+
+    @app.post("/api/users")
+    def add_user(body: dict = Body(...)):
+        try:
+            state.users.add(str(body.get("name", "")), str(body.get("password", "")),
+                            str(body.get("role", "analyst")))
+        except AuthError as error:
+            raise HTTPException(400, str(error))
+        return {"users": state.users.list()}
+
+    @app.put("/api/users/{name}")
+    def update_user(name: str, body: dict = Body(...)):
+        try:
+            if body.get("password"):
+                state.users.set_password(name, str(body["password"]))
+            if body.get("role"):
+                state.users.set_role(name, str(body["role"]))
+        except AuthError as error:
+            raise HTTPException(400, str(error))
+        return {"users": state.users.list()}
+
+    @app.delete("/api/users/{name}")
+    def delete_user(name: str, request: Request):
+        if name == who(request):
+            raise HTTPException(400, "you cannot remove yourself")
+        try:
+            state.users.remove(name)
+        except AuthError as error:
+            raise HTTPException(400, str(error))
+        return {"users": state.users.list()}
+
+    # ---- triage ------------------------------------------------------------
+
+    @app.get("/api/triage")
+    def list_triage(kind: str = "", status: str = "", owner: str = "", tag: str = "",
+                    limit: int = 500):
+        try:
+            items = state.store.triage.list(kind or None, status or None, owner or None, tag or None,
+                                            min(max(1, limit), 5000))
+        except TriageError as error:
+            raise HTTPException(400, str(error))
+        return {"items": items, "counts": state.store.triage.counts(),
+                "coverage": state.store.triage.alert_coverage(), "statuses": list(TRIAGE_STATUSES)}
+
+    @app.get("/api/triage/{kind}/{key:path}")
+    def get_triage(kind: str, key: str):
+        try:
+            item = state.store.triage.get(kind, key)
+            history = state.store.triage.history(kind, key)
+        except TriageError as error:
+            raise HTTPException(400, str(error))
+        return {"item": item, "history": history, "statuses": list(TRIAGE_STATUSES)}
+
+    @app.put("/api/triage/{kind}/{key:path}")
+    def put_triage(kind: str, key: str, request: Request, body: dict = Body(...)):
+        changes = {k: body[k] for k in ("status", "owner", "notes", "tags") if k in body}
+        try:
+            item = state.store.triage.update(kind, key, by=who(request), **changes)
+        except TriageError as error:
+            raise HTTPException(400, str(error))
+        return {"item": item, "history": state.store.triage.history(kind, key)}
+
+    # ---- exports and briefs -------------------------------------------------
+
+    @app.get("/api/export/{fmt}")
+    def export_findings(fmt: str, software: list = Query(default=[]), source: str = "",
+                        window: int = WINDOW_DAYS, threat: str = "", all_time: bool = False,
+                        tlp: str = "amber"):
+        name = fmt.rsplit(".", 1)[0]
+        analysis = state.analysis(source, window, threat)
+        try:
+            text, media, filename = render_export(name, analysis, ids=software or None,
+                                                  all_time=all_time, triage=state.store.triage,
+                                                  kev=state.kev(), tlp=tlp)
+        except ExportError as error:
+            raise HTTPException(400, str(error))
+        return Response(text, media_type=media, headers={
+            "Content-Disposition": f'attachment; filename="{filename}"'})
+
+    def make_brief(software, source, window, threat):
+        analysis = state.analysis(source, window, threat)
+        feeds = feed_health(state.store, state.home, state.keys)
+        try:
+            if software:
+                return software_brief(analysis, software, state.kev(), state.store.triage, feeds)
+            return week_brief(analysis, state.stacks(), state.kev(), state.store.triage, feeds)
+        except BriefError as error:
+            raise HTTPException(404, str(error))
+
+    @app.get("/api/brief.md")
+    def brief_markdown(software: str = "", source: str = "", window: int = WINDOW_DAYS, threat: str = ""):
+        brief = make_brief(software, source, window, threat)
+        return PlainTextResponse(brief.markdown(), media_type="text/markdown", headers={
+            "Content-Disposition": f'attachment; filename="{_brief_name(software)}.md"'})
+
+    @app.get("/api/brief.pdf")
+    def brief_pdf(software: str = "", source: str = "", window: int = WINDOW_DAYS, threat: str = ""):
+        brief = make_brief(software, source, window, threat)
+        return Response(brief.pdf(), media_type="application/pdf", headers={
+            "Content-Disposition": f'attachment; filename="{_brief_name(software)}.pdf"'})
 
     @app.get("/api/state")
     def get_state(source: str = "", window: int = WINDOW_DAYS, threat: str = ""):
@@ -118,6 +308,9 @@ def create_app(home=None):
             "views": load_views(state.home),
             "health": feed_health(state.store, state.home, state.keys),
             "kev": state.kev().info() if state.kev() else None,
+            "triage": {"statuses": list(TRIAGE_STATUSES), "counts": state.store.triage.counts()},
+            "export_formats": list(EXPORT_FORMATS),
+            "tlp": list(TLP),
         }
 
     @app.get("/api/software")
@@ -125,8 +318,11 @@ def create_app(home=None):
                       weeks: int = CHART_WEEKS, hidden: bool = False):
         analysis = state.analysis(source, window, threat)
         rows = analysis.software_rows(include_hidden=hidden, chart_weeks=weeks)
+        triaged = state.store.triage.statuses("software")
         for row in rows:
             row.update(state.exploit_summary(row["id"]))
+            status = triaged.get(row["id"])
+            row["triage"] = {"status": status[0], "owner": status[1]} if status else None
         return {"weeks": [w.isoformat() for w in analysis.weeks(weeks)], "software": rows}
 
     @app.get("/api/software/{software_id:path}")
@@ -152,6 +348,10 @@ def create_app(home=None):
                  min_domains: int = 2, min_urls: int = 2):
         analysis = state.analysis(source, window, threat)
         patterns = analysis.unmapped(min_urls=max(1, min_urls), min_domains=max(1, min_domains))
+        triaged = state.store.triage.statuses("path")
+        for p in patterns:
+            status = triaged.get(p["pattern"])
+            p["triage"] = {"status": status[0], "owner": status[1]} if status else None
         return {"patterns": suggest(analysis, patterns, state.kev())}
 
     @app.get("/api/search")
@@ -344,11 +544,36 @@ def create_app(home=None):
     return app
 
 
-def run(host="127.0.0.1", port=8765, open_browser=True, home=None):
+def _brief_name(software):
+    safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in software)[:60]
+    return f"emthreat-brief-{safe}" if software else "emthreat-weekly-brief"
+
+
+def is_loopback(host):
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def run(host="127.0.0.1", port=8765, open_browser=True, home=None, auth=None, secure_cookies=False):
+    '''
+    Serves the GUI. Sign-in is required whenever it listens beyond this
+    machine (or with auth=True), and refuses to start without an admin.
+    '''
     import uvicorn
-    url = f"http://{host}:{port}/"
+    auth = (not is_loopback(host)) if auth is None else auth
+    app = create_app(home, auth=auth, secure_cookies=secure_cookies)
+    if auth and app.state.emthreat.users.count() == 0:
+        raise SystemExit("emthreat: error: team mode needs a user first: "
+                         "emthreat users add NAME --role admin")
+    if not auth and not is_loopback(host):
+        raise SystemExit("emthreat: error: refusing to serve without sign-in on " + host)
+    url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '::') else host}:{port}/"
     if open_browser:
         import webbrowser
         threading.Timer(1.0, webbrowser.open, args=(url,)).start()
-    print(f"EmThreat GUI running at {url} (Ctrl+C to stop)")
-    uvicorn.run(create_app(home), host=host, port=port, log_level="warning")
+    print(f"EmThreat {'team server' if auth else 'GUI'} running at {url} (Ctrl+C to stop)")
+    uvicorn.run(app, host=host, port=port, log_level="warning", proxy_headers=True)

@@ -126,6 +126,12 @@ def build_gui_parser():
                     "Needs the GUI extras: pip install 'emthreat[gui]'.")
     parser.add_argument('--port', type=positive_int, default=8765, help="Port (default: 8765).")
     parser.add_argument('--no-browser', action="store_true", help="Do not open a browser window.")
+    parser.add_argument('--host', default="127.0.0.1",
+                        help="Address to listen on (default 127.0.0.1). Any other address turns "
+                             "sign-in on; see 'emthreat serve'.")
+    parser.add_argument('--auth', action="store_true", help="Require sign-in even on 127.0.0.1.")
+    parser.add_argument('--secure-cookies', action="store_true",
+                        help="Mark the session cookie Secure (when served over HTTPS).")
     parser.add_argument('--home', default=None,
                         help="Folder for the history database, stacks and user catalog "
                              "(default: $EMTHREAT_HOME or ~/.local/share/emthreat).")
@@ -409,12 +415,43 @@ def export_main(argv):
                     "as_name, country, submitted_at, source and threat_type. The same format "
                     "imports with 'emthreat import'.")
     parser.add_argument('-o', '--output', default="-", help="File to write (default: stdout).")
+    parser.add_argument('-f', '--format', choices=("jsonl", "stix", "misp", "blocklist", "domains"),
+                        default="jsonl",
+                        help="jsonl: the history (default). stix (STIX 2.1 bundle), misp (MISP event), "
+                             "blocklist (CSV) and domains (one per line): URLs in the window, "
+                             "leaving out hosts and IPs triaged benign.")
+    parser.add_argument('-s', '--software', action='append', default=[],
+                        help="stix/misp/blocklist/domains: only URLs credited to this software (repeatable).")
+    parser.add_argument('--all-time', action='store_true', help="stix/misp/blocklist/domains: not just the window.")
+    parser.add_argument('--tlp', default="amber", help="TLP marking for stix and misp (default amber).")
+    parser.add_argument('--window', type=positive_int, default=7, help="Window in days (default 7).")
     parser.add_argument('--source', default=None, help="Only this feed.")
     parser.add_argument('--threat', choices=THREAT_TYPES, default=None, help="Only this threat type.")
     parser.add_argument('--since-days', type=positive_int, default=None,
                         help="Only URLs submitted in the last N days.")
     home_arg(parser)
     args = parser.parse_args(argv)
+    if args.format != "jsonl":
+        from .exploits import load_kev
+        from .exports import ExportError, render
+        home = resolve_home(args.home)
+        analysis = load_analysis(home, args.window, args.source, args.threat)
+        store = open_store(home)
+        try:
+            text, _, _ = render(args.format, analysis, ids=args.software or None, all_time=args.all_time,
+                                triage=store.triage, kev=load_kev(home), tlp=args.tlp)
+        except ExportError as error:
+            print(f"emthreat: error: {error}", file=sys.stderr)
+            return 2
+        finally:
+            store.close()
+        if args.output == "-":
+            sys.stdout.write(text)
+        else:
+            with open(args.output, "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
+            print(f"Wrote {args.format} to {args.output}.", file=sys.stderr)
+        return 0
     from datetime import timedelta
     from .records import utcnow
     since = utcnow() - timedelta(days=args.since_days) if args.since_days else None
@@ -570,7 +607,7 @@ def parse_interval(text):
 
 
 def watch_main(argv):
-    from .alerts import AlertError, destinations, find_changes, load_state, save_state, send, summary_lines
+    from .alerts import AlertError, AlertPolicy, destinations, load_state, plan, save_state, send, summary_lines
     from .stacks import find_stack, load_stacks
     parser = argparse.ArgumentParser(
         prog="emthreat watch",
@@ -587,12 +624,22 @@ def watch_main(argv):
     parser.add_argument('--no-ingest', action='store_true', help="Do not fetch feeds; analyse what is stored.")
     parser.add_argument('--dry-run', action='store_true',
                         help="Print what would be sent; send nothing and do not record it.")
+    tuning = parser.add_argument_group("tuning (defaults from alerts.toml in the EmThreat folder)")
+    tuning.add_argument('--min-domains', type=positive_int, help="Ignore items with fewer domains in the window.")
+    tuning.add_argument('--min-change', type=float, help="Emerging items must be at least this many times their baseline.")
+    tuning.add_argument('--statuses', help="Comma separated: new, emerging, active (default new,emerging).")
+    tuning.add_argument('--quiet-hours', metavar="HH:MM-HH:MM", help="Hold alerts in these hours; send them together after.")
+    tuning.add_argument('--digest', metavar="HH:MM", help="Send one digest a day at this time instead of as items change ('off' to disable).")
+    tuning.add_argument('--timezone', help="IANA time zone for quiet hours and the digest (default UTC).")
     window_arg(parser)
     home_arg(parser)
     args = parser.parse_args(argv)
     home = resolve_home(args.home)
     try:
         dests = destinations(args.notify)
+        policy = AlertPolicy.load(home, {"min_domains": args.min_domains, "min_change": args.min_change,
+                                         "statuses": args.statuses, "quiet_hours": args.quiet_hours,
+                                         "digest": args.digest, "timezone": args.timezone})
     except AlertError as error:
         print(f"emthreat: error: {error}", file=sys.stderr)
         return 2
@@ -611,6 +658,8 @@ def watch_main(argv):
         print("No --notify destination or EMTHREAT_NOTIFY set; alerts are only printed.",
               file=sys.stderr)
     import time
+    from datetime import datetime, timezone as tz
+    print(f"Alert policy: {policy.describe()}.", file=sys.stderr)
     while True:
         if not args.no_ingest:
             from .ingest import run_feeds
@@ -623,20 +672,31 @@ def watch_main(argv):
                 store.close()
         analysis = load_analysis(home, args.window)
         state = load_state(home)
-        changes, new_state = find_changes(analysis, stacks, state)
-        stamp = time.strftime("%Y-%m-%d %H:%M")
-        if not changes:
-            print(f"{stamp} nothing new in {', '.join(s['name'] for s in stacks)}.")
-        for name, rows in changes.items():
-            print(f"{stamp} stack {name!r}: {len(rows)} item(s) turned new or emerging")
-            for line in summary_lines(name, rows, analysis):
-                print("  - " + line)
-        if not args.dry_run:
-            errors = send(dests, changes, analysis) if dests else []
-            for e in errors:
-                print(f"emthreat: alert not delivered: {e}", file=sys.stderr)
-            if not errors:
-                save_state(home, {**state, **new_state})
+        now = datetime.now(tz.utc)
+        store = open_store(home)
+        try:
+            changes, new_state = plan(analysis, stacks, state, policy, now, store.triage)
+            stamp = time.strftime("%Y-%m-%d %H:%M")
+            held = sum(len(v) for v in new_state.get("_pending", {}).values())
+            if not changes:
+                print(f"{stamp} nothing to send for {', '.join(s['name'] for s in stacks)}"
+                      + (f"; {held} item(s) held for {'the digest' if policy.digest_at else 'after quiet hours'}."
+                         if held else "."))
+            for name, rows in changes.items():
+                print(f"{stamp} stack {name!r}: {len(rows)} item(s) need a look")
+                for line in summary_lines(name, rows, analysis):
+                    print("  - " + line)
+            if not args.dry_run:
+                errors = send(dests, changes, analysis) if dests else []
+                for e in errors:
+                    print(f"emthreat: alert not delivered: {e}", file=sys.stderr)
+                if not errors:
+                    save_state(home, new_state)
+                    for rows in changes.values():
+                        for r in rows:
+                            store.triage.record_alert("software", r["id"], now)
+        finally:
+            store.close()
         if args.once:
             return 0
         time.sleep(args.interval)
@@ -662,7 +722,232 @@ def gui_main(argv):
     except ImportError as error:
         print(f"emthreat: error: {error}", file=sys.stderr)
         return 2
-    run(port=args.port, open_browser=not args.no_browser, home=args.home)
+    run(host=args.host, port=args.port, open_browser=not args.no_browser, home=args.home,
+        auth=True if args.auth else None, secure_cookies=args.secure_cookies)
+    return 0
+
+
+def serve_main(argv):
+    parser = argparse.ArgumentParser(
+        prog="emthreat serve",
+        description="Run EmThreat as a team server: listens on all addresses, everyone signs in, "
+                    "and roles decide who may triage or manage keys. When no user exists yet, "
+                    "EMTHREAT_ADMIN_USER and EMTHREAT_ADMIN_PASSWORD create the first admin "
+                    "(this is how the Docker image starts).")
+    parser.add_argument('--host', default="0.0.0.0", help="Address to listen on (default 0.0.0.0).")
+    parser.add_argument('--port', type=positive_int, default=8765, help="Port (default: 8765).")
+    parser.add_argument('--secure-cookies', action="store_true",
+                        default=os.environ.get("EMTHREAT_SECURE_COOKIES") == "1",
+                        help="Mark the session cookie Secure (behind an HTTPS proxy).")
+    home_arg(parser)
+    args = parser.parse_args(argv)
+    home = resolve_home(args.home)
+    from .auth import AuthError, Users
+    store = open_store(home)
+    try:
+        users = Users(store.db)
+        if users.count() == 0 and os.environ.get("EMTHREAT_ADMIN_PASSWORD"):
+            name = os.environ.get("EMTHREAT_ADMIN_USER", "admin")
+            try:
+                users.add(name, os.environ["EMTHREAT_ADMIN_PASSWORD"], "admin")
+            except AuthError as error:
+                print(f"emthreat: error: {error}", file=sys.stderr)
+                return 2
+            print(f"Created admin user {name}.")
+    finally:
+        store.close()
+    try:
+        from .gui.server import run
+    except ImportError as error:
+        print(f"emthreat: error: {error}", file=sys.stderr)
+        return 2
+    run(host=args.host, port=args.port, open_browser=False, home=home, auth=True,
+        secure_cookies=args.secure_cookies)
+    return 0
+
+
+def _read_password(args, prompt="Password: "):
+    if getattr(args, "password_stdin", False):
+        return sys.stdin.readline().rstrip("\n")
+    import getpass
+    first = getpass.getpass(prompt)
+    if getpass.getpass("Again: ") != first:
+        raise ValueError("the passwords do not match")
+    return first
+
+
+def users_main(argv):
+    parser = argparse.ArgumentParser(prog="emthreat users",
+                                     description="Manage team server users and API tokens.")
+    sub = parser.add_subparsers(dest="action", required=True)
+    add_p = sub.add_parser("add", help="Add a user (prompts for the password).")
+    add_p.add_argument("name")
+    add_p.add_argument("--role", choices=("viewer", "analyst", "admin"), default="analyst")
+    add_p.add_argument("--password-stdin", action="store_true", help="Read the password from stdin.")
+    sub.add_parser("list", help="List users and roles.")
+    role_p = sub.add_parser("role", help="Change a user's role (ends their sessions).")
+    role_p.add_argument("name")
+    role_p.add_argument("role", choices=("viewer", "analyst", "admin"))
+    pw_p = sub.add_parser("passwd", help="Set a user's password (ends their sessions).")
+    pw_p.add_argument("name")
+    pw_p.add_argument("--password-stdin", action="store_true")
+    rm_p = sub.add_parser("remove", help="Remove a user.")
+    rm_p.add_argument("name")
+    tok_p = sub.add_parser("token", help="Print an API token for scripts and SOAR tools "
+                                         "(sent as 'Authorization: Bearer TOKEN').")
+    tok_p.add_argument("name")
+    tok_p.add_argument("--days", type=positive_int, default=90, help="Valid for this many days (default 90).")
+    for p in (add_p, role_p, pw_p, rm_p, tok_p):
+        home_arg(p)
+    home_arg(sub.choices["list"])
+    args = parser.parse_args(argv)
+    from .auth import AuthError, Users, load_secret
+    home = resolve_home(args.home)
+    store = open_store(home)
+    try:
+        users = Users(store.db, load_secret(home))
+        if args.action == "add":
+            users.add(args.name, _read_password(args), args.role)
+            print(f"Added {args.name} ({args.role}).")
+        elif args.action == "list":
+            for u in users.list():
+                print(f"{u['name']:<24} {u['role']:<8} since {u['created_at'][:10]}")
+        elif args.action == "role":
+            users.set_role(args.name, args.role)
+            print(f"{args.name} is now {args.role}.")
+        elif args.action == "passwd":
+            users.set_password(args.name, _read_password(args, "New password: "))
+            print(f"Password changed for {args.name}.")
+        elif args.action == "remove":
+            users.remove(args.name)
+            print(f"Removed {args.name}.")
+        elif args.action == "token":
+            import time
+            user = users.get(args.name)
+            if not user:
+                raise AuthError(f"no user named {args.name}")
+            from . import auth as auth_mod
+            hours = auth_mod.SESSION_HOURS
+            try:
+                auth_mod.SESSION_HOURS = args.days * 24
+                print(users.token(user, time.time()))
+            finally:
+                auth_mod.SESSION_HOURS = hours
+    except (AuthError, ValueError) as error:
+        print(f"emthreat: error: {error}", file=sys.stderr)
+        return 2
+    finally:
+        store.close()
+    return 0
+
+
+def triage_main(argv):
+    from .triage import KINDS, STATUSES, TriageError
+    parser = argparse.ArgumentParser(
+        prog="emthreat triage",
+        description="Record and list what the team decided about software, paths and indicators.")
+    sub = parser.add_subparsers(dest="action", required=True)
+    list_p = sub.add_parser("list", help="List triaged items, most recently changed first.")
+    list_p.add_argument("--kind", choices=KINDS)
+    list_p.add_argument("--status", choices=STATUSES)
+    list_p.add_argument("--owner")
+    list_p.add_argument("--tag")
+    set_p = sub.add_parser("set", help="Set status, owner, notes or tags of an item.")
+    set_p.add_argument("kind", choices=KINDS)
+    set_p.add_argument("key", help="Software id, path, or indicator such as ip:203.0.113.7")
+    set_p.add_argument("--status", choices=STATUSES)
+    set_p.add_argument("--owner")
+    set_p.add_argument("--notes")
+    set_p.add_argument("--tags", help="Comma separated; replaces the item's tags.")
+    set_p.add_argument("--by", default=None, help="Who made the change (default: your login name).")
+    show_p = sub.add_parser("show", help="Show an item and its history.")
+    show_p.add_argument("kind", choices=KINDS)
+    show_p.add_argument("key")
+    for p in (list_p, set_p, show_p):
+        home_arg(p)
+    args = parser.parse_args(argv)
+    store = open_store(resolve_home(args.home))
+    try:
+        t = store.triage
+        if args.action == "list":
+            items = t.list(args.kind, args.status, args.owner, args.tag)
+            if not items:
+                print("Nothing triaged yet.")
+            for i in items:
+                tags = f" [{', '.join(i['tags'])}]" if i["tags"] else ""
+                owner = f" owner {i['owner']}" if i["owner"] else ""
+                print(f"{i['kind']:<9} {i['status']:<13} {i['key']}{owner}{tags}  "
+                      f"(updated {i['updated_at'][:16]} by {i['updated_by'] or '?'})")
+            cov = t.alert_coverage()
+            if cov["alerted"]:
+                print(f"\n{cov['triaged']} of {cov['alerted']} alerted items have a decision "
+                      f"({cov['share']:.0%}).")
+        elif args.action == "set":
+            import getpass
+            changes = {k: getattr(args, k) for k in ("status", "owner", "notes", "tags")
+                       if getattr(args, k) is not None}
+            if not changes:
+                print("emthreat: error: give at least one of --status, --owner, --notes, --tags",
+                      file=sys.stderr)
+                return 2
+            item = t.update(args.kind, args.key, by=args.by or getpass.getuser(), **changes)
+            print(f"{item['kind']} {item['key']}: {item['status']}"
+                  + (f", owner {item['owner']}" if item["owner"] else ""))
+        else:
+            item = t.get(args.kind, args.key)
+            if item is None:
+                print("Not triaged yet.")
+                return 0
+            print(f"{item['kind']} {item['key']}: {item['status']}, owner {item['owner'] or '-'}, "
+                  f"tags {', '.join(item['tags']) or '-'}")
+            if item["notes"]:
+                print(item["notes"])
+            for e in t.history(args.kind, args.key):
+                change = "alert sent" if e["field"] == "alert" else f"{e['field']}: {e['old']!r} -> {e['new']!r}"
+                print(f"  {e['at'][:16]} {e['by'] or '?'}: {change}")
+    except TriageError as error:
+        print(f"emthreat: error: {error}", file=sys.stderr)
+        return 2
+    finally:
+        store.close()
+    return 0
+
+
+def brief_main(argv):
+    parser = argparse.ArgumentParser(
+        prog="emthreat brief",
+        description="Write a brief for one software, or the weekly brief, as Markdown (charts "
+                    "embedded) or PDF, by the output file's extension.")
+    parser.add_argument('-s', '--software', help="Software id (default: the weekly brief).")
+    parser.add_argument('-o', '--output', required=True, help="File to write: .md or .pdf.")
+    window_arg(parser)
+    home_arg(parser)
+    args = parser.parse_args(argv)
+    from .briefs import BriefError, software_brief, week_brief
+    from .exploits import load_kev
+    from .ingest import feed_health
+    from .stacks import load_stacks
+    home = resolve_home(args.home)
+    analysis = load_analysis(home, args.window)
+    store = open_store(home)
+    try:
+        feeds = feed_health(store, home)
+        if args.software:
+            brief = software_brief(analysis, args.software, load_kev(home), store.triage, feeds)
+        else:
+            brief = week_brief(analysis, load_stacks(home), load_kev(home), store.triage, feeds)
+    except BriefError as error:
+        print(f"emthreat: error: {error}", file=sys.stderr)
+        return 2
+    finally:
+        store.close()
+    if args.output.lower().endswith(".pdf"):
+        with open(args.output, "wb") as fh:
+            fh.write(brief.pdf())
+    else:
+        with open(args.output, "w", encoding="utf-8") as fh:
+            fh.write(brief.markdown())
+    print(f"Wrote {brief.title} to {args.output}.")
     return 0
 
 
@@ -684,6 +969,10 @@ def import_main(argv):
         store.close()
     print(f"Read {read} URLs, {added} new. History is in {home}.")
     return 0
+
+
+SUBCOMMANDS.update({"serve": serve_main, "users": users_main, "triage": triage_main,
+                    "brief": brief_main})
 
 
 def main(argv=None):

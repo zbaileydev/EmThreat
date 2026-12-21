@@ -61,7 +61,10 @@ class Store:
         self.path = str(path)
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(self.path, check_same_thread=False)
+        self.db = sqlite3.connect(self.path, check_same_thread=False, timeout=30)
+        if self.path != ":memory:":
+            # A team server and 'emthreat watch' can share one file.
+            self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
         have = {row[1] for row in self.db.execute("PRAGMA table_info(observations)")}
         for name, kind in EXTRA_COLUMNS:
@@ -72,6 +75,13 @@ class Store:
 
     def close(self):
         self.db.close()
+
+    @property
+    def triage(self):
+        if getattr(self, "_triage", None) is None:
+            from .triage import Triage
+            self._triage = Triage(self.db)
+        return self._triage
 
     # ---- writing -------------------------------------------------------
 

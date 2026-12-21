@@ -226,3 +226,32 @@ kbd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fon
 table.keys td { border: 0; padding: 4px 8px; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 30; background: var(--ink); color: var(--surface); padding: 8px 14px; border-radius: 8px; font-size: 13px; box-shadow: 0 4px 16px rgba(0,0,0,.2); max-width: 90vw; }
 .empty .hint { font-size: 13px; }
+
+/* triage */
+.chip.t-new .dot { background: var(--neutral); }
+.chip.t-investigating .dot { background: var(--warning); }
+.chip.t-benign .dot { background: var(--good); }
+.chip.t-actioned .dot { background: var(--accent); }
+.triage-panel { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; }
+.triage-panel label { display: grid; gap: 4px; font-size: 13px; color: var(--ink-2); }
+.triage-panel textarea { grid-column: 1 / -1; min-height: 70px; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+.triage-panel .full { grid-column: 1 / -1; }
+.triage-panel .row { display: flex; gap: 8px; align-items: center; grid-column: 1 / -1; }
+.history { list-style: none; padding: 0; margin: 8px 0 0; font-size: 12.5px; color: var(--ink-2); max-height: 180px; overflow: auto; }
+.history li { padding: 3px 0; border-top: 1px dashed var(--grid); }
+select.triage-select { padding: 1px 4px; font-size: 12.5px; }
+.coverage { font-size: 13px; }
+
+/* exports, briefs, users */
+details.menu { position: relative; display: inline-block; }
+details.menu > summary { list-style: none; cursor: pointer; border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; font-size: 12.5px; }
+details.menu > summary::-webkit-details-marker { display: none; }
+details.menu[open] > .menu-body { position: absolute; right: 0; z-index: 8; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px; min-width: 230px; box-shadow: 0 4px 16px rgba(0,0,0,.12); display: grid; gap: 4px; }
+.menu-body a { padding: 4px 6px; border-radius: 4px; color: var(--ink); }
+.menu-body a:hover { background: var(--row-hl); text-decoration: none; }
+.menu-body .muted { font-size: 12px; padding: 0 6px; }
+.menu-body label { font-size: 12.5px; padding: 0 6px; color: var(--ink-2); }
+.user-box { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--ink-2); }
+.grid3 { display: grid; grid-template-columns: 1fr 1fr 140px; gap: 10px; }
+dialog.login::backdrop { background: var(--page); }
+dialog h3 { font-size: 14px; margin: 16px 0 4px; }

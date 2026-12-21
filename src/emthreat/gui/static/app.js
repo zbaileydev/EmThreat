@@ -54,6 +54,10 @@ function params(extra) {
 
 async function api(path, options) {
   const res = await fetch(path, options);
+  if (res.status === 401 && path !== '/api/login') {
+    showLogin();
+    throw new Error('Sign in first');
+  }
   if (!res.ok) {
     let detail = res.statusText;
     try { detail = (await res.json()).detail || detail; } catch (_) { /* not JSON */ }
@@ -131,6 +135,224 @@ function toast(text) {
 
 function filtersActive() {
   return Boolean(app.source || app.threat);
+}
+
+// ---------- session, roles ----------
+
+function canWrite() {
+  const sess = app.session;
+  return !sess || !sess.auth || (sess.user && ['analyst', 'admin'].includes(sess.user.role));
+}
+
+function isAdmin() {
+  const sess = app.session;
+  return !sess || !sess.auth || (sess.user && sess.user.role === 'admin');
+}
+
+async function loadSession() {
+  app.session = await api('/api/session');
+  renderUser();
+}
+
+function renderUser() {
+  const box = document.getElementById('user-box');
+  const sess = app.session;
+  if (!sess || !sess.auth || !sess.user) { box.hidden = true; return; }
+  box.hidden = false;
+  box.replaceChildren(h('span', {}, `${sess.user.name} · ${sess.user.role}`),
+    isAdmin() ? h('button', { type: 'button', class: 'ghost small', onclick: openUsers }, 'Users') : null,
+    h('button', { type: 'button', class: 'ghost small', onclick: async () => {
+      await fetch('/api/logout', { method: 'POST' });
+      location.reload();
+    } }, 'Sign out'));
+}
+
+function showLogin() {
+  const dlg = document.getElementById('login-dialog');
+  if (dlg.open) return;
+  for (const d of document.querySelectorAll('dialog[open]')) d.close();
+  document.getElementById('login-error').textContent = '';
+  dlg.showModal();
+}
+
+document.getElementById('login-dialog').addEventListener('cancel', (e) => e.preventDefault());
+document.getElementById('login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const form = e.target;
+  const err = document.getElementById('login-error');
+  const btn = document.getElementById('login-submit');
+  btn.disabled = true; err.textContent = '';
+  try {
+    await api('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: form.elements.name.value.trim(), password: form.elements.password.value }) });
+    form.reset();
+    document.getElementById('login-dialog').close();
+    await start();
+  } catch (error) { err.textContent = error.message; }
+  finally { btn.disabled = false; }
+});
+
+// Users (admins).
+async function renderUsers() {
+  const list = document.getElementById('users-list');
+  const r = await api('/api/users');
+  list.replaceChildren(...r.users.map((u) => {
+    const role = h('select', { class: 'triage-select', onchange: async (e) => {
+      try { await api('/api/users/' + encodeURIComponent(u.name), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: e.target.value }) }); toast(`${u.name} is now ${e.target.value}.`); }
+      catch (error) { document.getElementById('users-error').textContent = error.message; renderUsers(); }
+    } }, r.roles.map((x) => h('option', { value: x, selected: x === u.role }, x)));
+    return h('div', { class: 'view-row' }, h('strong', {}, u.name), role, h('span', { class: 'muted' }, `since ${day(u.created_at)}`), h('span', { class: 'spacer' }),
+      h('button', { type: 'button', class: 'small ghost danger', onclick: async () => {
+        try { await api('/api/users/' + encodeURIComponent(u.name), { method: 'DELETE' }); renderUsers(); }
+        catch (error) { document.getElementById('users-error').textContent = error.message; }
+      } }, 'Remove'));
+  }));
+}
+
+async function openUsers() {
+  document.getElementById('users-error').textContent = '';
+  document.getElementById('users-dialog').showModal();
+  try { await renderUsers(); } catch (error) { document.getElementById('users-error').textContent = error.message; }
+}
+
+document.getElementById('user-add').addEventListener('click', async () => {
+  const name = document.getElementById('new-user-name');
+  const pw = document.getElementById('new-user-password');
+  try {
+    await api('/api/users', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: name.value.trim(), password: pw.value, role: document.getElementById('new-user-role').value }) });
+    toast(`Added ${name.value.trim()}.`);
+    name.value = ''; pw.value = '';
+    document.getElementById('users-error').textContent = '';
+    renderUsers();
+  } catch (error) { document.getElementById('users-error').textContent = error.message; }
+});
+
+// ---------- triage ----------
+
+const TRIAGE_TEXT = { new: 'New', investigating: 'Investigating', benign: 'Benign', actioned: 'Actioned' };
+
+function triageChip(t) {
+  if (!t) return h('span', { class: 'muted' }, '—');
+  return h('span', { class: `chip t-${t.status}`, title: t.owner ? `Owner: ${t.owner}` : 'No owner' },
+    h('span', { class: 'dot' }), TRIAGE_TEXT[t.status], t.owner ? h('span', { class: 'muted' }, ` · ${t.owner}`) : null);
+}
+
+function triageUrl(kind, key) {
+  return `/api/triage/${kind}/${key.split('/').map(encodeURIComponent).join('/')}`;
+}
+
+async function saveTriage(kind, key, changes) {
+  const r = await api(triageUrl(kind, key), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(changes) });
+  app.software = await api('/api/software?' + params());
+  return r;
+}
+
+function historyText(e) {
+  if (e.field === 'alert') return 'alert sent';
+  if (e.field === 'notes') return 'edited the notes';
+  if (e.field === 'tags') return `tags: ${(e.new || []).join(', ') || 'none'}`;
+  return `${e.field}: ${e.old || '—'} → ${e.new || '—'}`;
+}
+
+// A card to record the team's decision on one item, with its history.
+function triagePanel(kind, key, title) {
+  const holder = h('div', { class: 'card' }, h('p', { class: 'muted' }, 'Loading triage…'));
+  (async () => {
+    let r;
+    try { r = await api(triageUrl(kind, key)); } catch (err) { holder.replaceChildren(h('p', { class: 'error' }, err.message)); return; }
+    const item = r.item || { status: 'new', owner: '', notes: '', tags: [] };
+    const ro = !canWrite();
+    const status = h('select', { disabled: ro }, r.statuses.map((x) => h('option', { value: x, selected: x === item.status }, TRIAGE_TEXT[x])));
+    const owner = h('input', { value: item.owner, placeholder: 'Who is on it', disabled: ro, maxlength: 80 });
+    const tags = h('input', { value: item.tags.join(', '), placeholder: 'e.g. web team, patched', disabled: ro });
+    const notes = h('textarea', { placeholder: 'What you checked, what you found, what was done', disabled: ro, maxlength: 10000 });
+    notes.value = item.notes;
+    const msg = h('span', { class: 'muted' });
+    const mine = app.session && app.session.user ? app.session.user.name : '';
+    const save = h('button', { type: 'button', class: 'small', disabled: ro, onclick: async () => {
+      save.disabled = true;
+      try {
+        await saveTriage(kind, key, { status: status.value, owner: owner.value, tags: tags.value, notes: notes.value });
+        toast(`${title}: ${TRIAGE_TEXT[status.value]}.`);
+        holder.replaceWith(triagePanel(kind, key, title));
+      } catch (err) { msg.className = 'error'; msg.textContent = err.message; save.disabled = false; }
+    } }, 'Save decision');
+    holder.replaceChildren(
+      h('div', { class: 'toolbar', style: 'margin-top:0' }, h('h2', { style: 'margin:0' }, 'Team decision'), r.item ? triageChip(r.item) : null, h('span', { class: 'spacer' }),
+        r.item ? h('span', { class: 'muted' }, `Updated ${ago(r.item.updated_at)}${r.item.updated_by ? ' by ' + r.item.updated_by : ''}`) : h('span', { class: 'muted' }, 'Not triaged yet')),
+      h('div', { class: 'triage-panel' },
+        h('label', {}, 'Status', status),
+        h('label', {}, 'Owner', h('div', { class: 'row', style: 'grid-column:auto' }, owner,
+          mine && !ro ? h('button', { type: 'button', class: 'ghost small', onclick: () => { owner.value = mine; } }, 'Me') : null)),
+        h('label', { class: 'full' }, 'Tags, comma separated', tags),
+        h('label', { class: 'full' }, 'Notes', notes),
+        h('div', { class: 'row' }, save, msg, ro ? h('span', { class: 'muted' }, 'Viewers cannot change triage.') : null)),
+      r.history.length ? h('details', {}, h('summary', { class: 'muted' }, `History (${r.history.length})`),
+        h('ul', { class: 'history' }, r.history.map((e) => h('li', {}, `${day(e.at)} ${new Date(e.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} · ${e.by || '?'} · ${historyText(e)}`)))) : null);
+  })();
+  return holder;
+}
+
+async function viewTriage() {
+  const f = app.triageFilter || (app.triageFilter = { status: '', kind: '', owner: '' });
+  const qs = new URLSearchParams(Object.entries(f).filter(([, v]) => v));
+  const r = await api('/api/triage?' + qs.toString());
+  const link = (i) => i.kind === 'software' ? h('a', { href: '#/software/' + encodeURIComponent(i.key) }, catalogName(i.key))
+    : i.kind === 'indicator' ? h('a', { href: '#/search/' + encodeURIComponent(i.key) }, h('span', { class: 'mono' }, i.key))
+      : h('span', { class: 'mono' }, '/' + i.key);
+  const sel = (key, options, label) => h('select', { onchange: (e) => { f[key] = e.target.value; route(); } },
+    h('option', { value: '' }, label), options.map((o) => h('option', { value: o, selected: f[key] === o }, o)));
+  const cov = r.coverage;
+  return h('div', {},
+    h('h1', {}, 'Triage'),
+    h('p', { class: 'muted' }, 'What the team decided about software, paths and indicators. Benign hosts and IPs are left out of exports; benign software is not alerted again.'),
+    h('div', { class: 'tiles' }, r.statuses.map((x) => tile(r.counts[x] || 0, TRIAGE_TEXT[x].toLowerCase())),
+      h('div', { class: 'tile' }, h('div', { class: 'value' }, cov.alerted ? `${Math.round(cov.share * 100)}%` : '—'),
+        h('div', { class: 'label' }, cov.alerted ? `of ${num(cov.alerted)} alerted items have a decision (target 80%)` : 'alerted items with a decision; none alerted yet'))),
+    h('div', { class: 'toolbar' }, sel('status', r.statuses, 'Any status'), sel('kind', ['software', 'path', 'indicator'], 'Any kind'),
+      h('input', { type: 'search', placeholder: 'Owner', value: f.owner, onchange: (e) => { f.owner = e.target.value.trim(); route(); } }),
+      h('span', { class: 'spacer' }), h('span', { class: 'muted' }, `${num(r.items.length)} items`)),
+    r.items.length ? h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Item', 'Kind', 'Status', 'Tags', 'Notes', 'Updated', 'By'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, r.items.map((i) => h('tr', {},
+        h('td', {}, link(i)), h('td', { class: 'muted' }, i.kind), h('td', {}, triageChip(i)),
+        h('td', {}, i.tags.join(', ')), h('td', { class: 'muted' }, i.notes.length > 90 ? i.notes.slice(0, 90) + '…' : i.notes),
+        h('td', {}, day(i.updated_at)), h('td', { class: 'muted' }, i.updated_by))))))
+      : h('div', { class: 'empty' }, h('p', {}, filtersActive() || f.status || f.kind || f.owner ? 'Nothing matches these filters.' : 'Nothing triaged yet.'),
+        h('p', { class: 'hint' }, 'Open a software, an unmapped path or a search for an IP or host, and record a decision under Team decision.')));
+}
+
+// ---------- exports and briefs ----------
+
+function exportMenu(ids, label) {
+  const tlp = h('select', { class: 'triage-select' }, (app.state.tlp || ['amber']).map((t) => h('option', { value: t, selected: t === 'amber' }, `TLP:${t.toUpperCase()}`)));
+  const link = (fmt, text, ext) => {
+    const a = h('a', { href: '#', download: `emthreat-${fmt}.${ext}` }, text);
+    const update = () => {
+      const p = new URLSearchParams(params({ tlp: tlp.value }));
+      for (const id of ids || []) p.append('software', id);
+      a.href = `/api/export/${fmt}?` + p.toString();
+    };
+    update(); tlp.addEventListener('change', update);
+    return a;
+  };
+  return h('details', { class: 'menu' }, h('summary', {}, 'Export ▾'),
+    h('div', { class: 'menu-body' },
+      h('span', { class: 'muted' }, `URLs in the window${label ? ' for ' + label : ''}, without hosts or IPs triaged benign.`),
+      h('label', {}, 'Marking ', tlp),
+      link('stix', 'STIX 2.1 bundle', 'json'), link('misp', 'MISP event', 'json'),
+      link('blocklist', 'Blocklist (CSV)', 'csv'), link('domains', 'Domain list', 'txt'),
+      h('a', { href: '/api/docs', target: '_blank', rel: 'noopener' }, 'API for SOAR tools ↗')));
+}
+
+function briefMenu(software) {
+  const q = new URLSearchParams(params(software ? { software } : {})).toString();
+  return h('details', { class: 'menu' }, h('summary', {}, software ? 'Brief ▾' : 'Weekly brief ▾'),
+    h('div', { class: 'menu-body' },
+      h('span', { class: 'muted' }, software ? 'One page to forward: trend, exploits, decision, paths, hosting.' : 'New and emerging software, each stack, new KEV entries, triage progress.'),
+      h('a', { href: '/api/brief.pdf?' + q, download: '' }, 'PDF'),
+      h('a', { href: '/api/brief.md?' + q, download: '' }, 'Markdown (charts embedded)')));
 }
 
 async function clearFilters() {
@@ -325,6 +547,7 @@ function softwareTable(rows, weeks, { stack, showFamily = true, compact = false 
     { key: 'name', label: 'Software' },
     { key: 'status', label: 'Status' },
     { key: 'kev', label: 'Exploited', title: 'Known exploited CVEs in CISA KEV' },
+    { key: 'triage', label: 'Triage', sortable: false },
     { key: 'recent_domains', label: 'Domains in window', num: true },
     { key: 'baseline_avg', label: 'Weekly average before', num: true },
     { key: 'score', label: 'Change', num: true },
@@ -356,6 +579,7 @@ function softwareTable(rows, weeks, { stack, showFamily = true, compact = false 
       !r.known && r.parent ? h('div', { class: 'muted' }, 'Named from its path') : null),
     h('td', {}, statusChip(r.status)),
     h('td', {}, kevBadge(r.kev)),
+    h('td', {}, triageChip(r.triage)),
     h('td', { class: 'num' }, num(r.recent_domains)),
     h('td', { class: 'num' }, r.baseline_avg.toFixed(1)),
     h('td', { class: 'num', title: '(domains in window + 1) / (weekly average before + 1)' }, '×' + r.score.toFixed(1)),
@@ -400,6 +624,8 @@ function viewStack() {
       tile(mine.reduce((a, r) => Math.max(a, r.recent_domains), 0), 'most domains for one item in the window')),
     h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0' }, 'Your stack, most urgent first'), h('span', { class: 'spacer' }),
       h('button', { class: 'ghost small', onclick: () => download(`emthreat-${stack.name}.csv`, exportRows(mine)) }, 'Export CSV'),
+      mine.length ? exportMenu(mine.map((r) => r.id), `stack ${stack.name}`) : null,
+      briefMenu(''),
       h('button', { class: 'small', disabled: !hot.length, title: hot.length ? '' : 'Nothing in this stack is new or emerging',
         onclick: () => openHunt({ stack: stack.name }, `stack ${stack.name}`) }, 'Hunt on my servers')),
     mine.length ? softwareTable(mine, weeks, { stack, compact: true })
@@ -466,6 +692,7 @@ async function viewDetail(id) {
   const btnRegex = h('button', { class: 'ghost small', onclick: (e) => copy(regex, e.target) }, 'Copy as log-search regex');
   const btnList = h('button', { class: 'ghost small', onclick: (e) => copy(pathsList, e.target) }, 'Copy path list');
   const btnHunt = h('button', { class: 'small', onclick: () => openHunt({ software: [d.id] }, d.name) }, 'Hunt on my servers');
+  const actions = h('div', { class: 'toolbar' }, h('span', { class: 'spacer' }), exportMenu([d.id], d.name), briefMenu(d.id), btnHunt);
   app.pageHunt = () => openHunt({ software: [d.id] }, d.name);
   const ex = d.exploits || { kev: [], cves: [] };
   const markers = ex.kev.filter((e) => e.match === 'catalog').map((e) => ({ date: e.date_added, label: `${e.cve}: ${e.name}`, short: 'KEV', title: 'Added to CISA KEV' }));
@@ -493,6 +720,7 @@ async function viewDetail(id) {
       ex.kev.length ? [' ', kevBadge({ count: ex.kev.length, latest: ex.kev[0].date_added, latest_cve: ex.kev[0].cve, ransomware: ex.kev.some((e) => e.ransomware), name_only: ex.kev.every((e) => e.match === 'name') })] : null),
     h('p', { class: 'muted' }, [d.kind, d.platform].filter(Boolean).join(' · '), d.known ? '' : ' · named automatically from its path'),
     d.description ? h('p', {}, d.description) : null,
+    actions,
     h('div', { class: 'tiles' },
       tile(d.recent_domains, `domains in the last ${app.window} days`),
       tile(d.baseline_avg, 'weekly average in the 8 weeks before'),
@@ -502,9 +730,10 @@ async function viewDetail(id) {
       weeklyChart(d.weekly, d.weeks, markers),
       h('p', { class: 'muted' }, `First seen ${day(d.first_seen)}, last seen ${day(d.last_seen)}.`)),
     exploits,
+    triagePanel('software', d.id, d.name),
     refs.length ? [h('h2', {}, 'References'), h('ul', { class: 'refs' }, refs)] : null,
     d.children_rows.length ? [h('h2', {}, 'Plugins, themes and components'), softwareTable(d.children_rows, d.weeks, { stack, showFamily: false, compact: true })] : null,
-    h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0' }, 'Paths seen'), h('span', { class: 'spacer' }), btnRegex, btnList, btnHunt),
+    h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0' }, 'Paths seen'), h('span', { class: 'spacer' }), btnRegex, btnList),
     h('p', { class: 'muted' }, 'Search your own web server logs for these paths to check whether attackers have probed you. Hunt on my servers gives ready-made Splunk, Sentinel and Elastic queries, Sigma and YARA rules.'),
     h('div', { class: 'table-wrap' }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', {}, 'Path'), h('th', { class: 'num' }, 'Domains'), h('th', { class: 'num' }, 'URLs'))),
@@ -541,17 +770,26 @@ async function viewUnmapped() {
   if (!app.state.summary.urls) return emptyData();
   const minDomains = app.unmappedMin || 2;
   const data = await api('/api/unmapped?' + params({ min_domains: minDomains }));
-  const rows = data.patterns;
+  const showBenign = !!app.unmappedShowBenign;
+  const rows = data.patterns.filter((r) => showBenign || !r.triage || r.triage.status !== 'benign');
+  const hiddenBenign = data.patterns.length - rows.length;
+  const triageSelect = (r) => h('select', { class: 'triage-select', disabled: !canWrite(), title: 'Triage this path',
+    onchange: async (e) => {
+      try { await saveTriage('path', r.pattern, { status: e.target.value }); toast(`/${r.pattern}: ${TRIAGE_TEXT[e.target.value]}.`); route(); }
+      catch (err) { toast(err.message); }
+    } }, ['new', 'investigating', 'benign', 'actioned'].map((x) => h('option', { value: x, selected: (r.triage ? r.triage.status : 'new') === x }, TRIAGE_TEXT[x])));
   return h('div', {},
     h('h1', {}, 'Recurring paths with no known software'),
     h('p', { class: 'muted' }, 'These paths repeat across domains but match nothing in the catalog. Label one and every URL with it is mapped automatically from then on. Generic folders such as images/ are hidden.'),
     h('div', { class: 'toolbar' },
       h('label', {}, 'At least ', h('input', { type: 'number', min: 1, value: minDomains, style: 'width:64px',
         onchange: (e) => { app.unmappedMin = Math.max(1, parseInt(e.target.value, 10) || 1); route(); } }), ' domains'),
+      h('label', {}, h('input', { type: 'checkbox', checked: showBenign, onchange: (e) => { app.unmappedShowBenign = e.target.checked; route(); } }),
+        ` Show paths triaged benign${hiddenBenign ? ` (${hiddenBenign})` : ''}`),
       h('span', { class: 'spacer' }), h('span', { class: 'muted' }, `${num(rows.length)} paths`),
       h('button', { class: 'ghost small', onclick: () => download('emthreat-unmapped.csv', [['pattern', 'domains', 'urls', 'urls_in_window'], ...rows.map((r) => [r.pattern, r.domains, r.urls, r.recent_urls])]) }, 'Export CSV')),
     rows.length ? h('div', { class: 'table-wrap' }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, 'Path'), h('th', { class: 'num' }, 'Domains'), h('th', { class: 'num' }, 'URLs'), h('th', { class: 'num' }, 'URLs in window'), h('th', {}, 'Examples'), h('th', {}, 'Suggested software'), h('th', {}, ''))),
+      h('thead', {}, h('tr', {}, h('th', {}, 'Path'), h('th', { class: 'num' }, 'Domains'), h('th', { class: 'num' }, 'URLs'), h('th', { class: 'num' }, 'URLs in window'), h('th', {}, 'Examples'), h('th', {}, 'Suggested software'), h('th', {}, 'Triage'), h('th', {}, ''))),
       h('tbody', {}, rows.map((r) => h('tr', {},
         h('td', { class: 'mono' }, '/' + r.pattern),
         h('td', { class: 'num' }, num(r.domains)),
@@ -559,6 +797,7 @@ async function viewUnmapped() {
         h('td', { class: 'num' }, num(r.recent_urls)),
         h('td', { class: 'url' }, h('details', {}, h('summary', {}, `${r.samples.length} examples`), r.samples.map((u) => h('div', { class: 'mono' }, defang(u))))),
         h('td', {}, suggestionCell(r)),
+        h('td', {}, triageSelect(r)),
         h('td', {}, h('button', { class: 'small ghost', onclick: () => openLabel(r.pattern) }, 'Label…')))))))
       : h('p', { class: 'card muted' }, 'Every recurring path is mapped. Lower the domain threshold to see rarer paths.'));
 }
@@ -886,12 +1125,14 @@ async function viewSearch(q) {
   const facet = (title, items, render) => items.length ? h('div', {}, h('h2', {}, title),
     simpleTable([title, title === 'Networks' || title === 'Countries' || title === 'Software' ? 'Domains' : 'URLs'], items.map((x) => [render(x), x.count]))) : null;
   const huntIds = f.software.map((x) => x.id);
+  const indicatorKey = ['ip', 'asn', 'host', 'url'].includes(r.field) ? `${r.field}:${r.field === 'host' ? r.value.toLowerCase() : r.value}` : null;
   app.pageHunt = huntIds.length ? () => openHunt({ software: huntIds, active: true }, `software behind ${r.value}`) : null;
   const rows = r.results;
   return h('div', {},
     heading,
     h('p', { class: 'muted' }, `${num(r.urls)} URLs on ${num(r.domains)} domains, first seen ${day(r.first_seen)}, last seen ${day(r.last_seen)}. Feeds: ${f.sources.map((x) => x.value).join(', ')}.`),
     h('div', { class: 'card' }, h('h2', { style: 'margin-top:0' }, 'Distinct domains per week'), weeklyChart(r.weekly, r.weeks)),
+    indicatorKey ? triagePanel('indicator', indicatorKey, indicatorKey) : null,
     h('div', { class: 'facets' },
       facet('Software', f.software, (x) => h('a', { href: '#/software/' + encodeURIComponent(x.id) }, x.value)),
       facet('Networks', f.networks, (x) => pivot(x.value + (x.label ? ' ' + x.label : ''), x.query)),
@@ -1123,7 +1364,7 @@ document.addEventListener('keydown', (e) => {
   const now = Date.now();
   if (pendingG && now - pendingG < 1200) {
     pendingG = 0;
-    const to = { s: '#/stack', a: '#/software', u: '#/unmapped' }[e.key];
+    const to = { s: '#/stack', a: '#/software', u: '#/unmapped', t: '#/triage' }[e.key];
     if (to) { e.preventDefault(); location.hash = to; }
     return;
   }
@@ -1149,6 +1390,7 @@ async function route() {
     if (page === 'software' && rest.length) el = await viewDetail(decodeURIComponent(rest.join('/')));
     else if (page === 'software') el = viewSoftware();
     else if (page === 'unmapped') el = await viewUnmapped();
+    else if (page === 'triage') el = await viewTriage();
     else if (page === 'search') el = await viewSearch(decodeURIComponent(rest.join('/')));
     else el = viewStack();
   } catch (err) {
@@ -1158,4 +1400,15 @@ async function route() {
 }
 
 window.addEventListener('hashchange', () => { route(); window.scrollTo(0, 0); });
-loadState().then(route).then(maybeShowGuide).catch((err) => { view.replaceChildren(h('div', { class: 'empty error' }, `Could not reach the EmThreat server: ${err.message}`)); });
+async function start() {
+  await loadSession();
+  if (app.session.auth && !app.session.user) { showLogin(); return; }
+  await loadState();
+  await route();
+  maybeShowGuide();
+}
+
+start().catch((err) => {
+  if (err.message === 'Sign in first') return;
+  view.replaceChildren(h('div', { class: 'empty error' }, `Could not reach the EmThreat server: ${err.message}`));
+});
